@@ -1,0 +1,4 @@
+,MAE,RMSE,R2
+before tuning,8.4138,11.1411,0.5403
+after tuning (single),8.3359,11.1468,0.5398
+after tuning (seed-averaged),8.3234,11.1362,0.5407

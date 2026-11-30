@@ -1,0 +1,7 @@
+,before_tuning,after_tuning
+model,LinearRegression (OLS),Lasso
+alpha,none,0.036325
+l1_ratio,-,1.0
+interactions,no,yes
+l1_selection,no,yes
+target,units,units

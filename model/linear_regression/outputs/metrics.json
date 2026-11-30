@@ -1,16 +1,46 @@
 {
-  "best_params": {
-    "interact": "ColumnTransformer",
-    "reg": "Lasso",
-    "reg__alpha": "0.03632",
-    "select": "SelectFromModel",
-    "log_target": "False"
+  "schema_version": 1,
+  "model": "linear_regression",
+  "task": "regression",
+  "target": "Units_Sold",
+  "seed": 42,
+  "data": {
+    "n_train": 17487,
+    "n_test": 7513,
+    "n_features": 53,
+    "test_start": "2025-10-20",
+    "test_end": "2026-12-31"
   },
-  "bootstrap_rmse_ci95": [
-    11.01646670518213,
-    11.58262587170462
-  ],
-  "results": {
+  "base": {
+    "description": "untuned reference model",
+    "params": {
+      "model": "LinearRegression (OLS)",
+      "alpha": "none",
+      "l1_ratio": "-",
+      "interactions": "no",
+      "l1_selection": "no",
+      "target": "units"
+    }
+  },
+  "tuned": {
+    "description": "final model after tuning",
+    "search": "RandomizedSearchCV (40 candidates, TimeSeriesSplit)",
+    "params": {
+      "model": "Lasso",
+      "alpha": "0.036325",
+      "l1_ratio": "1.0",
+      "interactions": "yes",
+      "l1_selection": "yes",
+      "target": "units"
+    }
+  },
+  "cv": {
+    "scheme": "TimeSeriesSplit",
+    "folds": 5,
+    "rmse_base": 11.207090283536463,
+    "rmse_tuned": 11.043272988068
+  },
+  "test_metrics": {
     "dummy_mean": {
       "MAE": 12.178190707217457,
       "RMSE": 16.465413270632197,
@@ -19,30 +49,230 @@
       "sMAPE_%": 47.21149973949548,
       "Bias": -1.0476592483971163
     },
-    "baseline_v0_OLS": {
-      "MAE": 8.546713018521652,
-      "RMSE": 11.471562962263253,
-      "MedAE": 6.754353329375736,
-      "R2": 0.5126267064221557,
-      "sMAPE_%": 36.22848144929722,
-      "Bias": -0.32316684647879934
+    "base": {
+      "MAE": 8.546724154694363,
+      "RMSE": 11.471562315582977,
+      "MedAE": 6.7548828125,
+      "R2": 0.5126267613710214,
+      "sMAPE_%": 36.22877632301445,
+      "Bias": -0.32336450153068014
     },
     "tuned": {
-<<<<<<< HEAD
-      "MAE": 9.00634376594144,
-      "RMSE": 12.065415264620674,
-      "MedAE": 7.013097416308316,
-      "R2": 0.4608605772665709,
-      "sMAPE_%": 36.54765842934391,
-      "Bias": -0.3441040273980274
-=======
       "MAE": 8.413931630278375,
       "RMSE": 11.291302210676713,
-      "MedAE": 6.529791208187621,
+      "MedAE": 6.529791208187618,
       "R2": 0.5278232438806731,
-      "sMAPE_%": 34.68668192465475,
-      "Bias": -0.3547685874721206
->>>>>>> 4b310996be13b2d138d856b601866d59b8e8a4e8
+      "sMAPE_%": 34.686681924654756,
+      "Bias": -0.3547685874721251
     }
+  },
+  "bootstrap": {
+    "n_resamples": 500,
+    "tuned_rmse_ci95": [
+      11.01646670518213,
+      11.58262587170462
+    ],
+    "paired_base_minus_tuned_ci95": [
+      0.11948620509918233,
+      0.240048925572174
+    ],
+    "tuning_gain_significant": true
+  },
+  "search_strategies": [
+    {
+      "strategy": "Random search (used)",
+      "evaluations": 40,
+      "best_cv_RMSE": 11.0433,
+      "test_RMSE": 11.2913,
+      "test_MAE": 8.4139,
+      "test_R2": 0.5278,
+      "seconds": 8.945,
+      "best_settings": "Lasso alpha=0.03632, interactions=yes, l1_selection=yes, target=units"
+    },
+    {
+      "strategy": "Grid search",
+      "evaluations": 40,
+      "best_cv_RMSE": 11.0365,
+      "test_RMSE": 11.2779,
+      "test_MAE": 8.4165,
+      "test_R2": 0.5289,
+      "seconds": 13.1431,
+      "best_settings": "Lasso alpha=0.01, interactions=yes, l1_selection=no, target=units"
+    },
+    {
+      "strategy": "Bayesian optimisation",
+      "evaluations": 40,
+      "best_cv_RMSE": 11.0311,
+      "test_RMSE": 11.2802,
+      "test_MAE": 8.4137,
+      "test_R2": 0.5288,
+      "seconds": 21.5243,
+      "best_settings": "Lasso alpha=0.0177, interactions=yes, l1_selection=no, target=units"
+    }
+  ],
+  "family_comparison": [
+    {
+      "family": "OLS (base)",
+      "best_cv_RMSE": 11.2071,
+      "test_MAE": 8.5467,
+      "test_RMSE": 11.4716,
+      "test_R2": 0.5126,
+      "alpha": "none",
+      "l1_ratio": "-",
+      "interactions": "no",
+      "l1_selection": "no",
+      "target": "units",
+      "nonzero_coefs": 53,
+      "chosen_by_cv": false
+    },
+    {
+      "family": "Ridge",
+      "best_cv_RMSE": 11.0438,
+      "test_MAE": 8.4269,
+      "test_RMSE": 11.2821,
+      "test_R2": 0.5286,
+      "alpha": "6.553",
+      "l1_ratio": "-",
+      "interactions": "yes",
+      "l1_selection": "yes",
+      "target": "units",
+      "nonzero_coefs": 51,
+      "chosen_by_cv": false
+    },
+    {
+      "family": "Lasso",
+      "best_cv_RMSE": 11.0433,
+      "test_MAE": 8.4139,
+      "test_RMSE": 11.2913,
+      "test_R2": 0.5278,
+      "alpha": "0.036325",
+      "l1_ratio": "1.0",
+      "interactions": "yes",
+      "l1_selection": "yes",
+      "target": "units",
+      "nonzero_coefs": 34,
+      "chosen_by_cv": true
+    },
+    {
+      "family": "ElasticNet",
+      "best_cv_RMSE": 11.0448,
+      "test_MAE": 8.4257,
+      "test_RMSE": 11.2851,
+      "test_R2": 0.5283,
+      "alpha": "0.0023234",
+      "l1_ratio": "0.2",
+      "interactions": "yes",
+      "l1_selection": "yes",
+      "target": "units",
+      "nonzero_coefs": 51,
+      "chosen_by_cv": false
+    }
+  ],
+  "leakage_checks": {
+    "forbidden_columns_in_inputs": [],
+    "same_columns_train_test": true,
+    "test_sorted_by_date": true,
+    "max_abs_corr_with_target": 0.425,
+    "max_corr_input": "Log_Effective_Price",
+    "corr_limit": 0.9
+  },
+  "missing_data_strategies": [
+    {
+      "strategy": "A complete-case (dropna)",
+      "train_rows": 16780,
+      "cv_RMSE": 11.2199,
+      "cv_MAE": 8.5444,
+      "cv_R2": 0.4828
+    },
+    {
+      "strategy": "B median / mode impute",
+      "train_rows": 17487,
+      "cv_RMSE": 11.2178,
+      "cv_MAE": 8.5296,
+      "cv_R2": 0.4821
+    },
+    {
+      "strategy": "C iterative (MICE-style)",
+      "train_rows": 17487,
+      "cv_RMSE": 11.2225,
+      "cv_MAE": 8.5467,
+      "cv_R2": 0.4816
+    }
+  ],
+  "shortlist": [
+    {
+      "scope": "LR (within-family)",
+      "candidate": "OLS (base)",
+      "best_cv_RMSE": 11.2071,
+      "test_RMSE": 11.4716,
+      "test_MAE": 8.5467,
+      "test_R2": 0.5126,
+      "chosen": false,
+      "source": "family_comparison.csv"
+    },
+    {
+      "scope": "LR (within-family)",
+      "candidate": "Ridge",
+      "best_cv_RMSE": 11.0438,
+      "test_RMSE": 11.2821,
+      "test_MAE": 8.4269,
+      "test_R2": 0.5286,
+      "chosen": false,
+      "source": "family_comparison.csv"
+    },
+    {
+      "scope": "LR (within-family)",
+      "candidate": "Lasso",
+      "best_cv_RMSE": 11.0433,
+      "test_RMSE": 11.2913,
+      "test_MAE": 8.4139,
+      "test_R2": 0.5278,
+      "chosen": true,
+      "source": "family_comparison.csv"
+    },
+    {
+      "scope": "LR (within-family)",
+      "candidate": "ElasticNet",
+      "best_cv_RMSE": 11.0448,
+      "test_RMSE": 11.2851,
+      "test_MAE": 8.4257,
+      "test_R2": 0.5283,
+      "chosen": false,
+      "source": "family_comparison.csv"
+    },
+    {
+      "scope": "LR (search strategy)",
+      "candidate": "Random search (used)",
+      "best_cv_RMSE": 11.0433,
+      "test_RMSE": 11.2913,
+      "test_MAE": 8.4139,
+      "test_R2": 0.5278,
+      "chosen": false,
+      "source": "search_strategy_comparison.csv"
+    },
+    {
+      "scope": "LR (search strategy)",
+      "candidate": "Grid search",
+      "best_cv_RMSE": 11.0365,
+      "test_RMSE": 11.2779,
+      "test_MAE": 8.4165,
+      "test_R2": 0.5289,
+      "chosen": false,
+      "source": "search_strategy_comparison.csv"
+    },
+    {
+      "scope": "LR (search strategy)",
+      "candidate": "Bayesian optimisation",
+      "best_cv_RMSE": 11.0311,
+      "test_RMSE": 11.2802,
+      "test_MAE": 8.4137,
+      "test_R2": 0.5288,
+      "chosen": true,
+      "source": "search_strategy_comparison.csv"
+    }
+  ],
+  "artifacts": {
+    "model_file": "C:\\Users\\oh hui qi\\OneDrive - student.tarc.edu.my\\Desktop\\ML-Assignment\\model\\linear_regression\\linear_regression_model.joblib",
+    "output_dir": "C:\\Users\\oh hui qi\\OneDrive - student.tarc.edu.my\\Desktop\\ML-Assignment\\model\\linear_regression\\outputs"
   }
 }

@@ -1,0 +1,8 @@
+scope,candidate,best_cv_RMSE,test_RMSE,test_MAE,test_R2,chosen,source
+LR (within-family),OLS (base),11.2071,11.4716,8.5467,0.5126,False,family_comparison.csv
+LR (within-family),Ridge,11.0438,11.2821,8.4269,0.5286,False,family_comparison.csv
+LR (within-family),Lasso,11.0433,11.2913,8.4139,0.5278,True,family_comparison.csv
+LR (within-family),ElasticNet,11.0448,11.2851,8.4257,0.5283,False,family_comparison.csv
+LR (search strategy),Random search (used),11.0433,11.2913,8.4139,0.5278,False,search_strategy_comparison.csv
+LR (search strategy),Grid search,11.0365,11.2779,8.4165,0.5289,False,search_strategy_comparison.csv
+LR (search strategy),Bayesian optimisation,11.0311,11.2802,8.4137,0.5288,True,search_strategy_comparison.csv

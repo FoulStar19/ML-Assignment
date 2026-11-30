@@ -1,21 +1,46 @@
 {
-  "best_params": {
-    "activation": "relu",
-    "alpha": "0.17790693962001125",
-    "batch_size": "128",
-    "hidden_layer_sizes": "(64,)",
-    "learning_rate_init": "0.00013400367243354819"
+  "schema_version": 1,
+  "model": "mlp",
+  "task": "regression",
+  "target": "Units_Sold",
+  "seed": 42,
+  "data": {
+    "n_train": 17487,
+    "n_test": 7513,
+    "n_features": 53,
+    "test_start": "2025-10-20",
+    "test_end": "2026-12-31"
   },
-  "target_mode": "standard",
-  "bootstrap_rmse_ci95": [
-    10.79303753536056,
-    11.319198300855408
-  ],
-  "paired_bootstrap_linear_minus_mlp_ci95": [
-    0.3396185587654527,
-    0.5115116302129297
-  ],
-  "results": {
+  "base": {
+    "description": "untuned reference model",
+    "params": {
+      "hidden_layer_sizes": "(100,)",
+      "activation": "relu",
+      "alpha": "0.0001",
+      "learning_rate_init": "0.001",
+      "batch_size": "200",
+      "n_iter_no_change": "15"
+    }
+  },
+  "tuned": {
+    "description": "final model after tuning",
+    "search": "RandomizedSearchCV (30 candidates, TimeSeriesSplit, 5-member seed-averaging)",
+    "params": {
+      "activation": "relu",
+      "alpha": "1.4442502135125381",
+      "batch_size": "128",
+      "hidden_layer_sizes": "(64, 32)",
+      "learning_rate_init": "0.001305994272394568",
+      "n_iter_no_change": "15"
+    }
+  },
+  "cv": {
+    "scheme": "TimeSeriesSplit",
+    "folds": 5,
+    "rmse_base": 11.00210790881187,
+    "rmse_tuned": 10.937270563134772
+  },
+  "test_metrics": {
     "dummy_mean": {
       "MAE": 12.178190707217457,
       "RMSE": 16.465413270632197,
@@ -24,29 +49,96 @@
       "sMAPE_%": 47.21149973949548,
       "Bias": -1.0476592483971163
     },
-    "linear_regression_baseline": {
-      "MAE": 8.546713018521652,
-      "RMSE": 11.471562962263253,
-      "MedAE": 6.754353329375736,
-      "R2": 0.5126267064221557,
-      "sMAPE_%": 36.22848144929722,
-      "Bias": -0.32316684647879934
+    "base": {
+      "MAE": 8.413824635798013,
+      "RMSE": 11.141122881022056,
+      "MedAE": 6.581713643366305,
+      "R2": 0.5403000357087003,
+      "sMAPE_%": 34.265121118502876,
+      "Bias": 0.5013891831003585
     },
-    "mlp_single": {
-      "MAE": 8.322002850768813,
-      "RMSE": 11.070131124081206,
-      "MedAE": 6.479275151320868,
-      "R2": 0.546139829937045,
-      "sMAPE_%": 33.91858613604154,
-      "Bias": -0.053825129210574085
+    "tuned_single": {
+      "MAE": 8.335874356340028,
+      "RMSE": 11.146822254633294,
+      "MedAE": 6.48019130111032,
+      "R2": 0.5398295854641295,
+      "sMAPE_%": 33.980911290527324,
+      "Bias": -0.27197676609112764
     },
-    "mlp_ensemble": {
-      "MAE": 8.289506585943421,
-      "RMSE": 11.046064283325336,
-      "MedAE": 6.400114833198625,
-      "R2": 0.5481110996267989,
-      "sMAPE_%": 33.787617608899,
-      "Bias": -0.1917901395594905
+    "tuned": {
+      "MAE": 8.323379673807837,
+      "RMSE": 11.136217134865865,
+      "MedAE": 6.4509127132259145,
+      "R2": 0.5407047839283515,
+      "sMAPE_%": 33.91468370249429,
+      "Bias": -0.30255927767485385
     }
+  },
+  "bootstrap": {
+    "n_resamples": 500,
+    "tuned_rmse_ci95": [
+      10.861186696592798,
+      11.410559707841482
+    ],
+    "paired_base_minus_tuned_ci95": [
+      -0.05523520666159602,
+      0.06175827556439003
+    ],
+    "tuning_gain_significant": false
+  },
+  "search_strategies": [
+    {
+      "strategy": "Random search (used, 30 trials)",
+      "evaluations": 30,
+      "best_cv_RMSE": 10.9373,
+      "test_RMSE": 11.1468,
+      "test_MAE": 8.3359,
+      "test_R2": 0.5398,
+      "seconds": 233.6947,
+      "best_settings": "hidden=(64, 32), relu, alpha=1.44, lr=0.00131, batch=128, patience=15"
+    },
+    {
+      "strategy": "Random search (30 trials)",
+      "evaluations": 30,
+      "best_cv_RMSE": 10.9373,
+      "test_RMSE": 11.1468,
+      "test_MAE": 8.3359,
+      "test_R2": 0.5398,
+      "seconds": 233.6947,
+      "best_settings": "hidden=(64, 32), relu, alpha=1.44, lr=0.00131, batch=128, patience=15"
+    },
+    {
+      "strategy": "Grid search",
+      "evaluations": 20,
+      "best_cv_RMSE": 11.0207,
+      "test_RMSE": 11.1176,
+      "test_MAE": 8.3649,
+      "test_R2": 0.5422,
+      "seconds": 91.2528,
+      "best_settings": "hidden=(64,), relu, alpha=0.01, lr=0.01, batch=128, patience=15"
+    },
+    {
+      "strategy": "Bayesian optimisation",
+      "evaluations": 30,
+      "best_cv_RMSE": 10.9511,
+      "test_RMSE": 11.0995,
+      "test_MAE": 8.3339,
+      "test_R2": 0.5437,
+      "seconds": 546.7314,
+      "best_settings": "hidden=(256, 128), tanh, alpha=0.0113, lr=0.000199, batch=64, patience=10"
+    }
+  ],
+  "family_comparison": [],
+  "leakage_checks": {
+    "forbidden_columns_in_inputs": [],
+    "same_columns_train_test": true,
+    "test_sorted_by_date": true,
+    "max_abs_corr_with_target": 0.425,
+    "max_corr_input": "Log_Effective_Price",
+    "corr_limit": 0.9
+  },
+  "artifacts": {
+    "model_file": "C:\\Users\\oh hui qi\\OneDrive - student.tarc.edu.my\\Desktop\\ML-Assignment\\model\\mlp\\mlp_model.joblib",
+    "output_dir": "C:\\Users\\oh hui qi\\OneDrive - student.tarc.edu.my\\Desktop\\ML-Assignment\\model\\mlp\\outputs"
   }
 }

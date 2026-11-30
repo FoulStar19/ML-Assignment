@@ -81,3 +81,40 @@ def bar_h(df, label, value, title, color="#6c8ebf"):
             .encode(y=alt.Y(f"{label}:N", sort="-x", title=None), x=alt.X(f"{value}:Q", title=title),
                     tooltip=[label, alt.Tooltip(f"{value}:Q", format=".3f")])
             .properties(height=max(120, 26 * len(df))))
+
+
+def promo_cover_curve(options, rules):
+    """Days of cover at each tested discount, with the target / overstock limits and the recommended point."""
+    d = options.copy()
+    d["Pick"] = d["Recommended"].map({True: "Recommended", False: "Other"})
+    x = alt.X("Discount:Q", title="Discount %", axis=alt.Axis(values=list(d["Discount"])))
+    y = alt.Y("Cover_Days:Q", title="Days of cover", scale=alt.Scale(zero=False))
+    line = alt.Chart(d).mark_line(color="#9aa5b1").encode(x=x, y=y)
+    pts = (alt.Chart(d).mark_circle(size=110)
+           .encode(x=x, y=y,
+                   color=alt.Color("Pick:N", scale=alt.Scale(domain=["Recommended", "Other"], range=["#2ca02c", "#9aa5b1"]), legend=None),
+                   tooltip=["Discount", alt.Tooltip("Predicted_Units:Q", format=".1f"), alt.Tooltip("Cover_Days:Q", format=".1f")]))
+    lim = pd.DataFrame({"Limit": [f"Target ({rules.target_days} days)", f"Overstock limit ({rules.overstock_days} days)"],
+                        "days": [rules.target_days, rules.overstock_days]})
+    rules_ = (alt.Chart(lim).mark_rule(strokeDash=[5, 4], size=2)
+              .encode(y="days:Q", color=alt.Color("Limit:N", scale=alt.Scale(domain=list(lim["Limit"]), range=["#2ca02c", "#ff7f0e"]),
+                                                  legend=alt.Legend(orient="bottom", title=None))))
+    return (line + pts + rules_).properties(height=220)
+
+
+def replenish_timeline(proj, limit_units, order_date, arrival_date):
+    """Expected stock over time (with the delivery), the understocking level and the order / arrival dates."""
+    line = (alt.Chart(proj).mark_line(color="#1f77b4", interpolate="step-after")
+            .encode(x=alt.X("Date:T", title=None), y=alt.Y("Stock:Q", title="Units in stock"),
+                    tooltip=[alt.Tooltip("Date:T", format="%d %b %Y"), alt.Tooltip("Stock:Q", format=".0f")]))
+    limit = (alt.Chart(pd.DataFrame({"y": [limit_units], "Line": ["Understocking level"]}))
+             .mark_rule(strokeDash=[5, 4], size=2)
+             .encode(y="y:Q", color=alt.Color("Line:N", scale=alt.Scale(domain=["Understocking level"], range=["#d62728"]),
+                                              legend=alt.Legend(orient="bottom", title=None))))
+    events = pd.DataFrame({"Date": [pd.Timestamp(order_date), pd.Timestamp(arrival_date)], "Event": ["Place order", "Delivery arrives"]})
+    marks = (alt.Chart(events).mark_rule(size=2)
+             .encode(x="Date:T", color=alt.Color("Event:N", scale=alt.Scale(domain=["Place order", "Delivery arrives"], range=["#ff7f0e", "#2ca02c"]),
+                                                 legend=alt.Legend(orient="bottom", title=None)),
+                     tooltip=["Event", alt.Tooltip("Date:T", format="%d %b %Y")]))
+    return (line + limit + marks).resolve_scale(color="independent").properties(height=220)
+

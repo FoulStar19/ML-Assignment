@@ -1,7 +1,7 @@
 import argparse
+import copy
 import json
 import os
-import platform
 import sys
 import time
 import warnings
@@ -9,440 +9,358 @@ from pathlib import Path
 
 import joblib
 import matplotlib
-
-matplotlib.use("Agg")                     
+S
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import optuna
 import pandas as pd
-import xgboost as xgb
+from scipy.stats import loguniform, randint, uniform
 from sklearn.metrics import r2_score
-from sklearn.model_selection import TimeSeriesSplit
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV, TimeSeriesSplit, validation_curve
 from sklearn.tree import DecisionTreeRegressor
 from xgboost import XGBRegressor
 
 HERE = Path(__file__).resolve().parent
-ROOT_DIR = HERE.parents[1]                             
+ROOT_DIR = HERE.parents[1]
 OUT_DIR = HERE / "outputs"
-
 if str(ROOT_DIR / "src" / "backend") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "src" / "backend"))
-from data_modeling import (CAT_COLS, DATE_COL, NUM_COLS, PREPROCESSOR_FILE, STOCK_COLS,   # noqa: E402
-                           TARGET, TEST_FILE, TRAIN_FILE)
+from data_modeling import DATE_COL, STOCK_COLS, TARGET, TEST_FILE, TRAIN_FILE   # noqa: E402
 
-LINE = "─" * 45
-SEED = 42
-N_TRIALS = 80            # Optuna trials 
-CV_SPLITS = 5            # time-series CV folds: always train on the past, validate on the next block of dates
-ENSEMBLE_SIZE = 5        # number of best tuned settings averaged in the ensemble check
-WALK_FORWARD_BLOCKS = 4  # the test period is cut into this many blocks for the "does it adapt over time" check
-SHAP_ROWS = 2000         # test rows used for SHAP / partial dependence (keeps it fast)
-FIXED = dict(tree_method="hist", n_jobs=-1, random_state=SEED, eval_metric="rmse")   # same for every model here
-
-MERGED = {"Product_Category": "Product (category + subcategory)",
-          "Product_Subcategory": "Product (category + subcategory)"}
-
-optuna.logging.set_verbosity(optuna.logging.WARNING)
 warnings.filterwarnings("ignore", category=UserWarning)
+
+LINE = "─" * 60
+SEED = 42
+CV_SPLITS = 5
+ENSEMBLE_SIZE = 5
+WALK_FORWARD_BLOCKS = 4
+RANDOM_ITER = 40
+DEPTH_RANGE = [2, 3, 5, 7, 9]
+BLUE, ORANGE, GREY, GREEN, RED = "#3B5BDB", "#F5A524", "#8A94A6", "#22A27B", "#E5484D"
 plt.rcParams.update({"figure.dpi": 130, "axes.grid": True, "grid.alpha": 0.25, "axes.spines.top": False,
                      "axes.spines.right": False, "font.size": 9})
-BLUE, ORANGE, GREY, GREEN, RED = "#3B5BDB", "#F5A524", "#8A94A6", "#22A27B", "#E5484D"
+
+# Grid = the original 12 combinations. Random = wider space including regularisation, cheaper than a full grid.
+PARAM_GRID = {"n_estimators": [100, 300], "max_depth": [3, 5, 7], "learning_rate": [0.05, 0.1]}
+PARAM_DISTRIBUTIONS = {
+    "n_estimators": randint(100, 800),
+    "learning_rate": loguniform(0.01, 0.3),
+    "max_depth": randint(2, 9),
+    "min_child_weight": loguniform(1, 30),
+    "subsample": uniform(0.5, 0.5),
+    "colsample_bytree": uniform(0.5, 0.5),
+    "gamma": uniform(0, 5),
+    "reg_alpha": loguniform(1e-3, 10),
+    "reg_lambda": loguniform(1e-2, 30),
+}
+XGB_DEFAULTS = {"n_estimators": 100, "learning_rate": 0.3, "max_depth": 6, "min_child_weight": 1, "subsample": 1.0,
+                "colsample_bytree": 1.0, "gamma": 0.0, "reg_alpha": 0.0, "reg_lambda": 1.0}
 
 
 # ─────────────────────────────────────────────
-# 1. DATA
+# 1. DATA AND HELPERS
 # ─────────────────────────────────────────────
-def load_data():
+def load_model_data():
+    """Read the pipeline's train.csv / test.csv and check that the split is a clean time-based one."""
     for f in (TRAIN_FILE, TEST_FILE):
         if not os.path.exists(f):
             raise FileNotFoundError(f"{f} not found. Run `python src/backend/pipeline.py --skip-modeling` first.")
     train = pd.read_csv(TRAIN_FILE, parse_dates=[DATE_COL])
     test = pd.read_csv(TEST_FILE, parse_dates=[DATE_COL])
 
-    # Model inputs = everything except the target, the date and the stock/ID columns.
-    # (Inventory_Level, Returns and Sales_Amount are not inputs: they would leak the answer.)
+    # Inventory_Level, Transaction_ID and Product_ID are not inputs (Inventory_Level would leak the answer)
     non_features = [TARGET, DATE_COL] + STOCK_COLS
     features = [c for c in train.columns if c not in non_features]
     if features != [c for c in test.columns if c not in non_features]:
         raise ValueError("train.csv and test.csv have different feature columns; re-run the pipeline.")
-
-    # Safety checks: the split must be by time with no overlap, otherwise the test score is too optimistic.
-    if not train[DATE_COL].is_monotonic_increasing:
+    if not train[DATE_COL].is_monotonic_increasing:      # TimeSeriesSplit assumes rows are in date order
         raise ValueError("train.csv is not sorted by date; CV folds would not respect time order.")
     if train[DATE_COL].max() >= test[DATE_COL].min():
-        raise ValueError("train and test dates overlap; the split is not a clean time-based split.")
-    return train, test, features
+        raise ValueError("train and test dates overlap; the test score would be too optimistic.")
+    meta_test = test[[DATE_COL, "Transaction_ID", "Product_ID"]].reset_index(drop=True)
+    return train[features], train[TARGET], test[features], test[TARGET], meta_test
 
 
-def decode(df, prefix):
-    cols = [c for c in df.columns if c.startswith(prefix + "_")]
-    return df[cols].idxmax(axis=1).str[len(prefix) + 1:]
+def _to_float32(X):
+    return np.asarray(X, dtype=np.float32)
 
 
-def feature_groups(columns):
-    groups = {}
-    for c in columns:
-        base = next((cat for cat in CAT_COLS if c.startswith(cat + "_")), c)
-        groups.setdefault(MERGED.get(base, base), []).append(c)
-    return groups
+def _py(o):
+    """Numpy numbers to plain Python so they can be saved as JSON."""
+    if isinstance(o, dict):
+        return {k: _py(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_py(v) for v in o]
+    return o.item() if hasattr(o, "item") else o
 
 
-# ─────────────────────────────────────────────
-# 2. METRICS AND CROSS-VALIDATION
-# ─────────────────────────────────────────────
-def metrics(y, pred):
-   
+def full_metrics(y, pred):
+    """MAE, MSE, RMSE, R2 plus WAPE (error as a share of units sold) and bias (negative = under-prediction)."""
     y, pred = np.asarray(y, float), np.asarray(pred, float)
     err = pred - y
     mse = float(np.mean(err ** 2))
     return {"mae": float(np.mean(np.abs(err))), "mse": mse, "rmse": float(np.sqrt(mse)),
-            "r2": float(r2_score(y, pred)), "wape": float(np.abs(err).sum() / y.sum()), "bias": float(err.mean())}
-
-
-def predict(model, X):
-    return np.clip(model.predict(X), 0, None)       # units sold cannot be negative
+            "r2": float(r2_score(y, pred)), "wape": float(np.abs(err).sum() / max(y.sum(), 1e-9)),
+            "bias": float(err.mean())}
 
 
 def new_model(params=None, **extra):
-    return XGBRegressor(**(params or {}), **{**FIXED, **extra})
+    """Every model is built here, so default and tuned differ only by the tuned settings."""
+    return XGBRegressor(**{"random_state": SEED, "n_jobs": -1, **(params or {}), **extra})
 
 
 def cv_scores(params, X, y, n_splits=CV_SPLITS):
+    """Time-series CV: each fold trains on the past and validates on the next block."""
     rows = []
     for tr, va in TimeSeriesSplit(n_splits=n_splits).split(X):
-        m = new_model(params).fit(X.iloc[tr], y.iloc[tr])
-        rows.append(metrics(y.iloc[va], predict(m, X.iloc[va])))
+        rows.append(full_metrics(y[va], new_model(params).fit(X[tr], y[tr]).predict(X[va])))
     cv = pd.DataFrame(rows)
-    return {f"cv_{k}_{s}": float(getattr(cv[k], s)()) for k in ("mae", "mse", "rmse", "r2") for s in ("mean", "std")}
-
-
-# ─────────────────────────────────────────────
-# 3. HYPER-PARAMETER TUNING (Optuna)
-# ─────────────────────────────────────────────
-def suggest_params(trial):
-    p = {
-        # Loss function: units sold are right-skewed counts, so Poisson / Tweedie are tried against squared error.
-        "objective": trial.suggest_categorical("objective", ["reg:squarederror", "count:poisson", "reg:tweedie"]),
-        "n_estimators": trial.suggest_int("n_estimators", 100, 1500, step=50),         # number of trees
-        "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.2, log=True),    # step size of each tree
-        "max_depth": trial.suggest_int("max_depth", 1, 6),                             # interaction order / over-fitting
-        "min_child_weight": trial.suggest_float("min_child_weight", 1, 50, log=True),  # min data in a leaf
-        "subsample": trial.suggest_float("subsample", 0.5, 1.0),                       # share of rows per tree
-        "colsample_bytree": trial.suggest_float("colsample_bytree", 0.3, 1.0),         # share of columns per tree
-        "gamma": trial.suggest_float("gamma", 0.0, 10.0),                              # min loss gain needed to split
-        "reg_alpha": trial.suggest_float("reg_alpha", 1e-3, 20.0, log=True),           # L1 regularisation
-        "reg_lambda": trial.suggest_float("reg_lambda", 1e-2, 50.0, log=True),         # L2 regularisation
-    }
-    if p["objective"] == "reg:tweedie":
-        p["tweedie_variance_power"] = trial.suggest_float("tweedie_variance_power", 1.05, 1.95)
-    return p
-
-
-def tune(X, y, n_trials, n_splits):
-    splits = list(TimeSeriesSplit(n_splits=n_splits).split(X))
-
-    def objective(trial):
-        params, scores = suggest_params(trial), []
-        for step, (tr, va) in enumerate(splits):
-            m = new_model(params).fit(X.iloc[tr], y.iloc[tr])
-            scores.append(metrics(y.iloc[va], predict(m, X.iloc[va]))["rmse"])
-            trial.report(float(np.mean(scores)), step)
-            if trial.should_prune():                      # clearly worse than the median trial -> stop early
-                raise optuna.TrialPruned()
-        return float(np.mean(scores))
-
-    def progress(study, trial):
-        if (trial.number + 1) % 10 == 0 or trial.number + 1 == n_trials:
-            print(f"   trial {trial.number + 1:>3}/{n_trials}  best CV RMSE so far: {study.best_value:.4f}")
-
-    study = optuna.create_study(direction="minimize",
-                                sampler=optuna.samplers.TPESampler(seed=SEED, multivariate=True, n_startup_trials=20),
-                                pruner=optuna.pruners.MedianPruner(n_startup_trials=10, n_warmup_steps=1))
-    study.optimize(objective, n_trials=n_trials, callbacks=[progress])
-    return study
-
-
-def ensemble_of_best_trials(study, Xtr, ytr, Xte, yte, k=ENSEMBLE_SIZE):
-    finished = sorted([t for t in study.trials if t.value is not None], key=lambda t: t.value)[:k]
-    preds = [predict(new_model(t.params).fit(Xtr, ytr), Xte) for t in finished]
-    return {"members": len(finished), "test": metrics(yte, np.mean(preds, axis=0))}
-
-
-# ─────────────────────────────────────────────
-# 4. INTERPRETATION
-# ─────────────────────────────────────────────
-def grouped_permutation(model, X, y, groups, n_repeats=5):
-    rng = np.random.default_rng(SEED)
-    base = metrics(y, predict(model, X))["rmse"]
-    out = {}
-    for g, cols in groups.items():
-        deltas = []
-        for _ in range(n_repeats):
-            Xp = X.copy()
-            Xp[cols] = X[cols].to_numpy()[rng.permutation(len(X))]
-            deltas.append(metrics(y, predict(model, Xp))["rmse"] - base)
-        out[g] = (float(np.mean(deltas)), float(np.std(deltas)))
+    out = {f"cv_{k}_{s}": float(getattr(cv[k], s)()) for k in ("mae", "rmse", "r2") for s in ("mean", "std")}
+    out["cv_rmse_folds"] = [float(v) for v in cv["rmse"]]
     return out
 
 
-def shap_values(model, X):
-    return model.get_booster().predict(xgb.DMatrix(X), pred_contribs=True)[:, :-1]
-
-
-def effect_curve(model, X, col, grid):
-    vals = []
-    for v in grid:
-        Xv = X.copy()
-        Xv[col] = v
-        vals.append(float(predict(model, Xv).mean()))
-    return np.array(vals)
-
-
-def scaler_info():
-    try:
-        sc = joblib.load(PREPROCESSOR_FILE).named_transformers_["num"]
-        return dict(zip(NUM_COLS, zip(sc.mean_, sc.scale_)))
-    except Exception:
-        return {}
-
-
-def importance_table(model, Xte, yte, features, groups):
-    gain = model.get_booster().get_score(importance_type="gain")
-    gain = pd.Series({c: gain.get(c, 0.0) for c in features})
-    sample = Xte.sample(min(SHAP_ROWS, len(Xte)), random_state=SEED)
-    sv = shap_values(model, sample)
-    shap_col = pd.Series(np.abs(sv).mean(axis=0), index=features)
-    perm = grouped_permutation(model, Xte, yte, groups)
-    table = pd.DataFrame({
-        "gain": {g: gain[c].sum() / gain.sum() for g, c in groups.items()},
-        "permutation_rmse_increase": {g: perm[g][0] for g in groups},
-        "permutation_std": {g: perm[g][1] for g in groups},
-        "shap_mean_abs": {g: shap_col[c].sum() for g, c in groups.items()},
-    }).sort_values("permutation_rmse_increase", ascending=False)
-    table.index.name = "feature"
-    by_column = pd.DataFrame({"gain": gain, "shap_mean_abs": shap_col}).sort_values("shap_mean_abs", ascending=False)
-    return table, by_column, sample, sv
-
-
-def business_effects(model, Xte, sample):
-    effects, pdp, sc = {}, {}, scaler_info()
-    for flag in ("Promotion", "Holiday"):
-        on, off = Xte.copy(), Xte.copy()
-        on[flag], off[flag] = 1, 0
-        effects[flag] = float(predict(model, on).mean() - predict(model, off).mean())
-    for c in ["Unit_Price", "Marketing_Spend", "Customer_Footfall", "Discount_Percent"]:
-        grid = np.quantile(sample[c], np.linspace(0.02, 0.98, 15))
-        mean, scale = sc.get(c, (0.0, 1.0))
-        pdp[c] = {"x": grid * scale + mean, "y": effect_curve(model, sample, c, grid)}
-    return effects, pdp
-
-
 # ─────────────────────────────────────────────
-# 5. ERROR ANALYSIS
+# 2. BEFORE (default) AND AFTER (tuned)
 # ─────────────────────────────────────────────
-def segment_table(test, y, pred):
-    seg = {c: decode(test, c) for c in ["Product_Category", "Store_Type", "Weather_Condition"]}
-    seg["Promotion"] = test["Promotion"].map({0: "No", 1: "Yes"})
-    seg["Holiday"] = test["Holiday"].map({0: "No", 1: "Yes"})
-    seg["Test month"] = test[DATE_COL].dt.strftime("%Y-%m")
-    # Actual demand band: reveals the usual regression-to-the-mean error (big sales days are under-predicted).
-    seg["Actual demand band"] = pd.qcut(pd.Series(y).rank(method="first"), 4,
-                                        labels=["Q1 lowest", "Q2", "Q3", "Q4 highest"]).astype(str)
-    rows = []
-    for name, labels in seg.items():
-        labels = pd.Series(np.asarray(labels), index=range(len(y)))
-        for g in sorted(labels.unique()):
-            idx = labels[labels == g].index.to_numpy()
-            rows.append({"segment": name, "group": g, "n": len(idx), "mean_actual": float(y[idx].mean()),
-                         **metrics(y[idx], pred[idx])})
-    return pd.DataFrame(rows)
+def train_xgboost_base(X_train, y_train):
+    """BEFORE tuning: XGBoost with its default settings."""
+    return new_model().fit(X_train, y_train)
 
 
-def error_summary(seg, y, pred):
-    err = pred - y
-    band = seg[seg["segment"] == "Actual demand band"].set_index("group")
-    by_cat = seg[seg["segment"] == "Product_Category"].sort_values("mae")
-    return {
-        "share_under_predicted": float((err < 0).mean()),
-        "within_5_units": float((np.abs(err) <= 5).mean()),
-        "within_20_percent": float((np.abs(err) <= 0.2 * y).mean()),
-        "bias_lowest_demand_quarter": float(band.loc["Q1 lowest", "bias"]),
-        "bias_highest_demand_quarter": float(band.loc["Q4 highest", "bias"]),
-        "hardest_category": by_cat.iloc[-1]["group"],
-        "easiest_category": by_cat.iloc[0]["group"],
-    }
+def train_xgboost_tuned(X_train, y_train, search="grid", n_iter=RANDOM_ITER, cv_splits=CV_SPLITS):
+    """AFTER tuning: returns the fitted search (best_estimator_, best_params_, cv_results_).
+    TimeSeriesSplit instead of K-fold, so the search never trains on future rows to predict past ones."""
+    cv = TimeSeriesSplit(n_splits=cv_splits)
+    if search == "random":
+        s = RandomizedSearchCV(new_model(), PARAM_DISTRIBUTIONS, n_iter=n_iter, cv=cv,
+                               scoring="neg_mean_squared_error", random_state=SEED)
+    else:
+        s = GridSearchCV(new_model(), PARAM_GRID, cv=cv, scoring="neg_mean_squared_error")
+    return s.fit(X_train, y_train)
 
 
-def save_predictions(test, y, default_pred, pred):
-    err = pred - y
-    preds = pd.DataFrame({"Date": test[DATE_COL].dt.date, "Transaction_ID": test["Transaction_ID"],
-                          "Product_ID": test["Product_ID"], "Product_Category": decode(test, "Product_Category"),
-                          "Store_Type": decode(test, "Store_Type"), "Units_Sold": y, "pred_default": default_pred,
-                          "pred_tuned": pred, "error": err, "abs_error": np.abs(err)})
-    preds.to_csv(OUT_DIR / "predictions.csv", index=False)
-    preds.sort_values("abs_error", ascending=False).head(50).to_csv(OUT_DIR / "worst_predictions.csv", index=False)
+def describe_stage(model, params, X_tr, y_tr, X_te, y_te, cv_splits, seconds):
+    """Everything recorded for one model; used for both default and tuned so they are comparable."""
+    train_m, test_m = full_metrics(y_tr, model.predict(X_tr)), full_metrics(y_te, model.predict(X_te))
+    return {"train": train_m, "test": test_m,
+            "overfit_ratio": test_m["rmse"] / max(train_m["rmse"], 1e-9),    # test RMSE / train RMSE, 1 = no over-fitting
+            **cv_scores(params, X_tr, y_tr, cv_splits), "params": _py(params), "seconds": round(seconds, 1)}
 
 
-# ─────────────────────────────────────────────
-# 6. ROBUSTNESS
-# ─────────────────────────────────────────────
-def seed_stability(params, Xtr, ytr, Xte, yte, n_seeds=5):
-    rows = [metrics(yte, predict(new_model(params, random_state=s).fit(Xtr, ytr), Xte)) for s in range(n_seeds)]
-    df = pd.DataFrame(rows)
-    return {f"{k}_{s}": float(getattr(df[k], s)()) for k in ("mae", "rmse", "r2") for s in ("mean", "std")}
+def reference_models(X_tr, y_tr, X_te, y_te):
+    tree = DecisionTreeRegressor(max_depth=6, random_state=SEED).fit(X_tr, y_tr)
+    return {"mean_predictor": full_metrics(y_te, np.full(len(y_te), y_tr.mean())),
+            "single_decision_tree": full_metrics(y_te, tree.predict(X_te))}
 
 
-def walk_forward(params, train, test, features, static_pred):
-    y = test[TARGET].to_numpy()
-    rows = []
-    for k, block in enumerate(np.array_split(np.sort(test[DATE_COL].unique()), WALK_FORWARD_BLOCKS), start=1):
-        in_block = test[DATE_COL].isin(block).to_numpy()
-        history = pd.concat([train, test[test[DATE_COL] < block.min()]])
-        m = new_model(params).fit(history[features], history[TARGET])
-        rows.append({"block": k, "from": str(pd.Timestamp(block.min()).date()), "to": str(pd.Timestamp(block.max()).date()),
-                     "n": int(in_block.sum()), "train_rows": len(history),
-                     "retrained": metrics(y[in_block], predict(m, test.loc[in_block, features])),
-                     "static": metrics(y[in_block], static_pred[in_block])})
+def ensemble_of_best_settings(search, X_tr, y_tr, X_te, y_te, k=ENSEMBLE_SIZE):
+    """Average the k best settings (ranked by CV, not by test)."""
+    ranked = pd.DataFrame(search.cv_results_).sort_values("rank_test_score").head(k)
+    members = [_py(p) for p in ranked["params"]]
+    avg = np.mean([new_model(p).fit(X_tr, y_tr).predict(X_te) for p in members], axis=0)
+    return {"members": len(members), "member_params": members, "test": full_metrics(y_te, avg)}, avg
+
+
+def param_changes(default_model, best_params):
+    actual = default_model.get_params()      # unset values come back as None, so fall back to the documented defaults
+    return pd.DataFrame([{"parameter": k, "default": actual.get(k) if actual.get(k) is not None else XGB_DEFAULTS.get(k),
+                          "tuned": v} for k, v in best_params.items()])
+
+
+def improvement_table(before, after):
+    rows = {}
+    for k in ("mae", "mse", "rmse", "r2", "wape", "bias"):
+        b, a = before[k], after[k]
+        rows[k] = {"default": b, "tuned": a, "change": a - b, "change_pct": (a - b) / abs(b) * 100 if b else None}
     return rows
 
 
 # ─────────────────────────────────────────────
-# 7. PLOTS
+# 3. ERROR ANALYSIS AND ROBUSTNESS
 # ─────────────────────────────────────────────
-def save(fig, name):
+def demand_band_table(y, preds):
+    """Error by actual demand quarter; shows whether very high or very low sales days are the hard ones."""
+    groups = ["Q1 lowest", "Q2", "Q3", "Q4 highest"]
+    band = pd.qcut(pd.Series(y).rank(method="first"), 4, labels=groups).astype(str).to_numpy()
+    rows = []
+    for name, p in preds.items():
+        for g in groups:
+            idx = np.where(band == g)[0]
+            rows.append({"segment": "Actual demand band", "group": g, "model": name, "n": len(idx),
+                         "mean_actual": float(y[idx].mean()), **full_metrics(y[idx], p[idx])})
+    return pd.DataFrame(rows)
+
+
+def error_summary(y, pred):
+    err = pred - y
+    return {"share_under_predicted": float((err < 0).mean()), "within_5_units": float((np.abs(err) <= 5).mean()),
+            "within_20_percent": float((np.abs(err) <= 0.2 * np.maximum(y, 1e-9)).mean())}
+
+
+def walk_forward(params, X_tr, y_tr, X_te, y_te, static_pred, meta_test):
+    """Cut the test period into blocks of whole days. For each block, retrain on train + all earlier test days
+    and compare with the model trained once. The first block has no earlier test data, so both are the same."""
+    dates = meta_test[DATE_COL].to_numpy()
+    rows = []
+    for k, block in enumerate(np.array_split(np.unique(dates), WALK_FORWARD_BLOCKS), start=1):
+        in_block, past = np.isin(dates, block), dates < block.min()
+        m = new_model(params).fit(np.vstack([X_tr, X_te[past]]), np.concatenate([y_tr, y_te[past]]))
+        rows.append({"block": k, "from": str(pd.Timestamp(block.min()).date()), "to": str(pd.Timestamp(block.max()).date()),
+                     "n": int(in_block.sum()), "retrained": full_metrics(y_te[in_block], m.predict(X_te[in_block])),
+                     "static": full_metrics(y_te[in_block], static_pred[in_block])})
+    return rows
+
+
+# ─────────────────────────────────────────────
+# 4. PLOTS
+# ─────────────────────────────────────────────
+def _save(fig, name):
     fig.tight_layout()
     fig.savefig(OUT_DIR / name)
     plt.close(fig)
 
 
-def plot_default_vs_tuned(c):
-    fig, axes = plt.subplots(1, 4, figsize=(11, 3))
-    for ax, k in zip(axes, ["mae", "mse", "rmse", "r2"]):
-        vals = [c["default_test"][k], c["tuned_test"][k]]
-        ax.bar(["Default", "Tuned"], vals, color=[GREY, BLUE])
-        ax.set_title("R²" if k == "r2" else k.upper())
+def plot_before_after_metrics(c):
+    names = ["Default\n(before)", "Tuned\n(after)", "Ensemble"]
+    fig, axes = plt.subplots(1, 4, figsize=(12, 3.2))
+    for ax, k in zip(axes, ["mae", "rmse", "r2", "wape"]):
+        vals = [c["default"]["test"][k], c["tuned"]["test"][k], c["ensemble"]["test"][k]]
+        ax.bar(names, vals, color=[GREY, BLUE, ORANGE])
         for i, v in enumerate(vals):
-            ax.text(i, v, f"{v:.3f}" if k == "r2" else f"{v:.1f}", ha="center", va="bottom")
-        ax.set_ylim(0, max(vals) * 1.15)
-    fig.suptitle("XGBoost on the test period: default vs tuned")
-    save(fig, "default_vs_tuned.png")
+            ax.text(i, v, f"{v:.3f}" if k in ("r2", "wape") else f"{v:.2f}", ha="center", va="bottom")
+        ax.set_title({"r2": "R² (higher is better)", "wape": "WAPE (lower is better)"}.get(k, f"{k.upper()} (lower is better)"))
+        ax.set_ylim(min(0, min(vals) * 1.2), max(vals) * 1.18)
+    fig.suptitle("Test-period scores: before vs after tuning")
+    _save(fig, "before_after_metrics.png")
 
 
 def plot_predicted_vs_actual(c):
-    y, p, test = c["y"], c["pred"], c["test"]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    axes[0].scatter(y, p, s=4, alpha=0.25, color=BLUE)
-    lim = max(y.max(), p.max())
-    axes[0].plot([0, lim], [0, lim], color=RED, lw=1, label="perfect prediction")
-    axes[0].set(xlabel="Actual units sold", ylabel="Predicted units sold", title="Predicted vs actual (test)")
-    axes[0].legend()
-    wk = pd.DataFrame({"week": test[DATE_COL].dt.to_period("W").dt.start_time, "actual": y, "pred": p}).groupby("week").sum()
-    axes[1].plot(wk.index, wk["actual"], color=GREY, label="Actual")
-    axes[1].plot(wk.index, wk["pred"], color=BLUE, label="Predicted")
-    axes[1].set(title="Weekly total units sold (test)", ylabel="Units")
-    axes[1].legend()
-    axes[1].tick_params(axis="x", rotation=30)
-    save(fig, "predicted_vs_actual.png")
+    y = c["y"]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharex=True, sharey=True)
+    for ax, (name, p, col) in zip(axes, [("Default (before)", c["pred_default"], GREY), ("Tuned (after)", c["pred_tuned"], BLUE)]):
+        ax.scatter(y, p, s=4, alpha=0.25, color=col)
+        lim = max(y.max(), p.max())
+        ax.plot([0, lim], [0, lim], color=RED, lw=1, label="perfect prediction")
+        ax.set(xlabel="Actual units sold", title=f"{name}: R² {r2_score(y, p):.3f}")
+        ax.legend()
+    axes[0].set_ylabel("Predicted units sold")
+    _save(fig, "before_after_predicted_vs_actual.png")
 
 
 def plot_residuals(c):
-    res = c["pred"] - c["y"]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
-    axes[0].hist(res, bins=60, color=BLUE, alpha=0.85)
-    axes[0].axvline(0, color=RED, lw=1)
-    axes[0].set(title=f"Residuals (predicted − actual), mean {res.mean():+.2f}", xlabel="Units")
-    axes[1].scatter(c["pred"], res, s=4, alpha=0.25, color=BLUE)
-    axes[1].axhline(0, color=RED, lw=1)
-    axes[1].set(title="Residuals vs predicted", xlabel="Predicted units", ylabel="Error")
-    save(fig, "residuals.png")
+    fig, ax = plt.subplots(figsize=(6.5, 3.8))
+    for name, p, col in [("Default", c["pred_default"], GREY), ("Tuned", c["pred_tuned"], BLUE)]:
+        r = p - c["y"]
+        ax.hist(r, bins=60, alpha=0.6, color=col, label=f"{name}: mean {r.mean():+.2f}, std {r.std():.2f}")
+    ax.axvline(0, color=RED, lw=1)
+    ax.set(title="Residuals (predicted − actual)", xlabel="Units")
+    ax.legend()
+    _save(fig, "before_after_residuals.png")
 
 
-def plot_error_by_segment(c):
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6))
-    for ax, name in zip(axes.ravel(), ["Product_Category", "Store_Type", "Weather_Condition",
-                                       "Promotion", "Holiday", "Actual demand band"]):
-        s = c["segments"][c["segments"]["segment"] == name]
-        ax.bar(s["group"], s["mae"], color=BLUE)
-        ax.set_title(f"MAE by {name.replace('_', ' ')}")
-        ax.tick_params(axis="x", rotation=40)
-    save(fig, "error_by_segment.png")
+def plot_overfitting(c):
+    fig, ax = plt.subplots(figsize=(5.5, 3.8))
+    x = np.arange(2)
+    tr = [c[s]["train"]["rmse"] for s in ("default", "tuned")]
+    te = [c[s]["test"]["rmse"] for s in ("default", "tuned")]
+    ax.bar(x - 0.2, tr, 0.4, label="Train RMSE", color=GREEN)
+    ax.bar(x + 0.2, te, 0.4, label="Test RMSE", color=ORANGE)
+    for i in range(2):
+        ax.text(i - 0.2, tr[i], f"{tr[i]:.1f}", ha="center", va="bottom")
+        ax.text(i + 0.2, te[i], f"{te[i]:.1f}", ha="center", va="bottom")
+    ax.set_xticks(x, ["Default (before)", "Tuned (after)"])
+    ax.set(ylabel="RMSE", title="Over-fitting gap (train vs test)")
+    ax.legend()
+    _save(fig, "before_after_overfitting.png")
 
 
-def plot_feature_importance(c):
-    fig, axes = plt.subplots(1, 3, figsize=(12, 4))
-    for ax, col, title, colour in zip(axes, ["gain", "permutation_rmse_increase", "shap_mean_abs"],
-                                      ["Gain (built-in)", "Permutation (RMSE increase)", "SHAP (mean |impact|)"],
-                                      [BLUE, GREEN, ORANGE]):
-        d = c["importance"].sort_values(col)
-        ax.barh(d.index, d[col], color=colour)
-        ax.set_title(title)
-    save(fig, "feature_importance.png")
-
-
-def plot_shap_summary(c):
-    import shap                                           # optional library: skipped by plot_all if missing
-    plt.figure(figsize=(8, 6))
-    shap.summary_plot(c["shap"], c["X_shap"], max_display=15, show=False)
-    plt.tight_layout()
-    plt.savefig(OUT_DIR / "shap_summary.png")
-    plt.close()
-
-
-def plot_partial_dependence(c):
-    cols = list(c["pdp"])
-    fig, axes = plt.subplots(1, len(cols), figsize=(3.2 * len(cols), 3))
-    for ax, col in zip(np.atleast_1d(axes), cols):
-        ax.plot(c["pdp"][col]["x"], c["pdp"][col]["y"], color=BLUE, marker="o", ms=3)
-        ax.set(title=col.replace("_", " "), ylabel="Avg predicted units")
-    save(fig, "partial_dependence.png")
+def plot_cv_folds(c):
+    fig, ax = plt.subplots(figsize=(6, 3.8))
+    for name, key, col in [("Default (before)", "default", GREY), ("Tuned (after)", "tuned", BLUE)]:
+        f = c[key]["cv_rmse_folds"]
+        ax.plot(range(1, len(f) + 1), f, marker="o", color=col, label=f"{name}: {np.mean(f):.2f} ± {np.std(f):.2f}")
+    ax.set_xticks(range(1, len(c["default"]["cv_rmse_folds"]) + 1))
+    ax.set(xlabel="Time-series CV fold (later = more training data)", ylabel="Validation RMSE",
+           title="Cross-validation on the training period")
+    ax.legend()
+    _save(fig, "before_after_cv_folds.png")
 
 
 def plot_training_curves(c):
-    ev = c["evals"]
-    fig, ax = plt.subplots(figsize=(6, 3.6))
-    ax.plot(ev["validation_0"]["rmse"], label="Train", color=BLUE)
-    ax.plot(ev["validation_1"]["rmse"], label="Test", color=ORANGE)
-    ax.set(xlabel="Boosting round (tree)", ylabel="RMSE", title="Training curve (tuned model)")
+    fig, ax = plt.subplots(figsize=(6.5, 3.8))
+    for name, key, col in [("Default", "default_evals", GREY), ("Tuned", "tuned_evals", BLUE)]:
+        ax.plot(c[key]["validation_0"]["rmse"], color=col, ls="--", label=f"{name} train")
+        ax.plot(c[key]["validation_1"]["rmse"], color=col, label=f"{name} test")
+    ax.set(xlabel="Boosting round (tree)", ylabel="RMSE", title="Learning curves (test curve for plotting only)")
     ax.legend()
-    save(fig, "training_curves.png")
+    _save(fig, "before_after_training_curves.png")
 
 
-def plot_tuning_history(c):
-    study = c["study"]
-    done = [t for t in study.trials if t.value is not None]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
-    axes[0].scatter([t.number for t in done], [t.value for t in done], s=14, color=GREY, label="trial")
-    axes[0].plot([t.number for t in done], np.minimum.accumulate([t.value for t in done]), color=BLUE, label="best so far")
-    axes[0].set(xlabel="Trial", ylabel="CV RMSE", title=f"Optuna search ({len(done)} finished, {len(study.trials) - len(done)} pruned)")
-    axes[0].legend()
-    try:
-        pi = optuna.importance.get_param_importances(study)
-        axes[1].barh(list(pi)[::-1], list(pi.values())[::-1], color=BLUE)
-        axes[1].set_title("Which settings mattered most")
-    except Exception:
-        axes[1].axis("off")
-    save(fig, "tuning_history.png")
+def plot_validation_curve(c):
+    d = c["depth_curve"]
+    fig, ax = plt.subplots(figsize=(6, 3.8))
+    ax.plot(d["depth"], d["train_rmse"], marker="o", color=GREEN, label="Train")
+    ax.plot(d["depth"], d["cv_rmse"], marker="o", color=BLUE, label="Time-series CV")
+    ax.set_xticks(d["depth"])
+    ax.set(xlabel="max_depth (other settings as tuned)", ylabel="RMSE", title="Validation curve: tree depth")
+    ax.legend()
+    _save(fig, "validation_curve_max_depth.png")
+
+
+def plot_demand_band(c):
+    t, groups = c["bands"], ["Q1 lowest", "Q2", "Q3", "Q4 highest"]
+    fig, ax = plt.subplots(figsize=(7, 3.8))
+    for off, m, col in ((-0.2, "default", GREY), (0.2, "tuned", BLUE)):
+        ax.bar(np.arange(4) + off, t[t["model"] == m].set_index("group").loc[groups, "mae"], 0.4, label=m.capitalize(), color=col)
+    ax.set_xticks(range(4), groups)
+    ax.set(ylabel="MAE", title="Error by actual demand level (Q1 = quietest, Q4 = busiest)")
+    ax.legend()
+    _save(fig, "before_after_error_by_demand.png")
+
+
+def plot_feature_importance(c):
+    imp = c["importance"].sort_values("tuned_gain").tail(12)
+    fig, ax = plt.subplots(figsize=(7, 4.2))
+    y = np.arange(len(imp))
+    ax.barh(y + 0.2, imp["tuned_gain"], 0.4, color=BLUE, label="Tuned")
+    ax.barh(y - 0.2, imp["default_gain"], 0.4, color=GREY, label="Default")
+    ax.set_yticks(y, imp.index)
+    ax.set(title="Feature importance (gain)")
+    ax.legend()
+    _save(fig, "before_after_feature_importance.png")
+
+
+def plot_search_spread(c):
+    rmse = np.sqrt(-c["search_results"]["mean_test_score"].sort_values(ascending=False).to_numpy())
+    fig, ax = plt.subplots(figsize=(7, 3.8))
+    ax.plot(range(1, len(rmse) + 1), rmse, marker="o", ms=3, color=BLUE, label="CV RMSE of each setting tried")
+    ax.axhline(c["default"]["cv_rmse_mean"], color=GREY, ls="--", label=f"Default settings ({c['default']['cv_rmse_mean']:.2f})")
+    ax.set(xlabel="Settings tried (best to worst)", ylabel="CV RMSE",
+           title=f"Why tuning matters: best {rmse.min():.2f} vs worst {rmse.max():.2f}")
+    ax.legend()
+    _save(fig, "tuning_search_spread.png")
 
 
 def plot_walk_forward(c):
     wf = c["walk_forward"]
     x = np.arange(len(wf))
-    fig, ax = plt.subplots(figsize=(6.5, 3.6))
+    fig, ax = plt.subplots(figsize=(6.5, 3.8))
     ax.bar(x - 0.2, [w["static"]["rmse"] for w in wf], 0.4, label="Trained once (train period)", color=GREY)
     ax.bar(x + 0.2, [w["retrained"]["rmse"] for w in wf], 0.4, label="Retrained before each block", color=BLUE)
     ax.set_xticks(x, [f"{w['from'][:7]}\n→ {w['to'][:7]}" for w in wf])
-    ax.set(ylabel="RMSE", title="Does it adapt over time? (walk-forward)")
-    ax.set_ylim(0, max(w["static"]["rmse"] for w in wf) * 1.35)
+    ax.set(ylabel="RMSE", title="Does the tuned model adapt over time? (walk-forward)")
     ax.legend()
-    save(fig, "walk_forward.png")
+    _save(fig, "walk_forward.png")
 
 
-PLOTS = [plot_default_vs_tuned, plot_predicted_vs_actual, plot_residuals, plot_error_by_segment,
-         plot_feature_importance, plot_shap_summary, plot_partial_dependence, plot_training_curves,
-         plot_tuning_history, plot_walk_forward]
+PLOTS = [plot_before_after_metrics, plot_predicted_vs_actual, plot_residuals, plot_overfitting, plot_cv_folds,
+         plot_training_curves, plot_validation_curve, plot_demand_band, plot_feature_importance,
+         plot_search_spread, plot_walk_forward]
 
 
 def plot_all(ctx):
+    """A figure that fails is skipped with a message; the numbers are saved anyway."""
     for fn in PLOTS:
         try:
             fn(ctx)
@@ -452,128 +370,142 @@ def plot_all(ctx):
 
 
 # ─────────────────────────────────────────────
-# 8. MAIN: train, tune, evaluate, explain, save
+# 5. MAIN
 # ─────────────────────────────────────────────
-def train_xgboost(n_trials=N_TRIALS, cv_splits=CV_SPLITS, quick=False):
+def train_xgboost(search="grid", n_iter=RANDOM_ITER, quick=False):
     t0 = time.time()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    if quick:                                  # smoke test only (checks the code runs); never use these numbers
-        n_trials, cv_splits = 8, 3
+    cv_splits = CV_SPLITS
+    if quick:
+        cv_splits, n_iter = 3, 6
 
-    train, test, features = load_data()
-    Xtr, ytr, Xte, yte = train[features], train[TARGET], test[features], test[TARGET]
-    y_arr, groups = yte.to_numpy(), feature_groups(features)
-    print(f"Data: {len(train):,} train rows ({train[DATE_COL].min().date()} to {train[DATE_COL].max().date()}), "
-          f"{len(test):,} test rows ({test[DATE_COL].min().date()} to {test[DATE_COL].max().date()}), "
-          f"{len(features)} model inputs from {len(groups)} features.")
+    X_train, y_train, X_test, y_test, meta_test = load_model_data()
+    feature_names = list(X_train.columns)
+    X_tr, X_te = _to_float32(X_train), _to_float32(X_test)    # plain arrays avoid XGBoost's pandas path
+    y_tr, y_te = np.asarray(y_train, float), np.asarray(y_test, float)
+    print(f"Data: {len(y_tr):,} train rows, {len(y_te):,} test rows, {X_tr.shape[1]} model inputs.")
 
-    # 1. Reference points. If XGBoost cannot beat these, it is not adding value.
-    print(LINE + "\n1. Reference points")
-    tree = DecisionTreeRegressor(max_depth=6, random_state=SEED).fit(Xtr, ytr)
-    ref = {"mean_predictor": metrics(yte, np.full(len(yte), ytr.mean())),
-           "single_decision_tree": metrics(yte, tree.predict(Xte))}
+    # BEFORE tuning
+    print(LINE + "\n1. BEFORE tuning: default XGBoost")
+    t = time.time()
+    default_model = train_xgboost_base(X_tr, y_tr)
+    default = describe_stage(default_model, {}, X_tr, y_tr, X_te, y_te, cv_splits, time.time() - t)
+    print(f"   test MAE {default['test']['mae']:.3f}  RMSE {default['test']['rmse']:.3f}  R2 {default['test']['r2']:.4f} | "
+          f"CV RMSE {default['cv_rmse_mean']:.3f} ± {default['cv_rmse_std']:.3f} | "
+          f"train RMSE {default['train']['rmse']:.3f} (test/train = {default['overfit_ratio']:.2f}x)")
+    ref = reference_models(X_tr, y_tr, X_te, y_te)
     for k, v in ref.items():
-        print(f"   {k:<22} MAE {v['mae']:.3f}  RMSE {v['rmse']:.3f}  R2 {v['r2']:.4f}")
+        print(f"   reference {k:<22} MAE {v['mae']:.3f}  RMSE {v['rmse']:.3f}  R2 {v['r2']:.4f}")
 
-    # 2. Default XGBoost
-    print(LINE + "\n2. Default XGBoost")
+    # Tuning
+    print(LINE + f"\n2. Tuning ({search} search, {cv_splits}-fold time-series CV)")
     t = time.time()
-    default_cv = cv_scores({}, Xtr, ytr, cv_splits)
-    default = new_model().fit(Xtr, ytr)
-    default_res = {"train": metrics(ytr, predict(default, Xtr)), "test": metrics(yte, predict(default, Xte)),
-                   **default_cv, "params": {}, "seconds": round(time.time() - t, 1)}
-    print(f"   CV RMSE {default_cv['cv_rmse_mean']:.3f} ± {default_cv['cv_rmse_std']:.3f} | "
-          f"test MAE {default_res['test']['mae']:.3f}  RMSE {default_res['test']['rmse']:.3f}  R2 {default_res['test']['r2']:.4f}")
-
-    # 3. Tuning
-    print(LINE + f"\n3. Tuning with Optuna ({n_trials} trials, {cv_splits}-fold time-series CV)")
-    t = time.time()
-    study = tune(Xtr, ytr, n_trials, cv_splits)
-    best = study.best_params
-    tuned_cv = cv_scores(best, Xtr, ytr, cv_splits)
-    tune_seconds = round(time.time() - t, 1)
+    xgb_search = train_xgboost_tuned(X_tr, y_tr, search, n_iter, cv_splits)
+    tune_seconds = time.time() - t
+    best_xgb, best = xgb_search.best_estimator_, _py(xgb_search.best_params_)
     print(f"   Best settings: {json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in best.items()})}")
 
-    # 4. Final model: fit on the whole training period, score once on the test period.
-    print(LINE + "\n4. Final tuned model")
-    t = time.time()
-    model = new_model(best).fit(Xtr, ytr, eval_set=[(Xtr, ytr), (Xte, yte)], verbose=False)
-    evals = model.evals_result()          # only logged for the training-curve plot; NOT used for early stopping or tuning
-    pred = predict(model, Xte)
-    tuned_res = {"train": metrics(ytr, predict(model, Xtr)), "test": metrics(yte, pred), **tuned_cv,
-                 "best_params": best, "seconds": round(time.time() - t + tune_seconds, 1)}
-    tt, dt = tuned_res["test"], default_res["test"]
-    print(f"   CV RMSE {tuned_cv['cv_rmse_mean']:.3f} ± {tuned_cv['cv_rmse_std']:.3f} | "
-          f"test MAE {tt['mae']:.3f}  MSE {tt['mse']:.2f}  RMSE {tt['rmse']:.3f}  R2 {tt['r2']:.4f}  WAPE {tt['wape']:.1%}")
-    print(f"   vs default: RMSE {dt['rmse']:.3f} -> {tt['rmse']:.3f} ({(tt['rmse'] / dt['rmse'] - 1):+.1%}), "
-          f"R2 {dt['r2']:.4f} -> {tt['r2']:.4f}")
-    ensemble = ensemble_of_best_trials(study, Xtr, ytr, Xte, yte)
-    et = ensemble["test"]
-    print(f"   Ensemble of the best {ensemble['members']} settings: RMSE {et['rmse']:.3f}  R2 {et['r2']:.4f} "
-          f"(single tuned model RMSE {tt['rmse']:.3f})")
+    # AFTER tuning
+    print(LINE + "\n3. AFTER tuning")
+    tuned = describe_stage(best_xgb, best, X_tr, y_tr, X_te, y_te, cv_splits, tune_seconds)
+    print(f"   test MAE {tuned['test']['mae']:.3f}  RMSE {tuned['test']['rmse']:.3f}  R2 {tuned['test']['r2']:.4f} | "
+          f"CV RMSE {tuned['cv_rmse_mean']:.3f} ± {tuned['cv_rmse_std']:.3f} | "
+          f"train RMSE {tuned['train']['rmse']:.3f} (test/train = {tuned['overfit_ratio']:.2f}x)")
+    improvement = improvement_table(default["test"], tuned["test"])
+    print(f"   Tuning effect on test RMSE: {default['test']['rmse']:.3f} -> {tuned['test']['rmse']:.3f} "
+          f"({improvement['rmse']['change_pct']:+.1f}%), R2 {default['test']['r2']:.4f} -> {tuned['test']['r2']:.4f}")
+    ensemble, ens_pred = ensemble_of_best_settings(xgb_search, X_tr, y_tr, X_te, y_te)
+    print(f"   Ensemble of the best {ensemble['members']} settings: RMSE {ensemble['test']['rmse']:.3f}  "
+          f"R2 {ensemble['test']['r2']:.4f} (single tuned model RMSE {tuned['test']['rmse']:.3f})")
 
-    # 5. Feature importance (three ways) and business view
-    print(LINE + "\n5. Feature importance")
-    importance, by_column, sample, sv = importance_table(model, Xte, yte, features, groups)
+    # Error analysis and feature importance
+    print(LINE + "\n4. Error analysis and feature importance")
+    pred_default, pred_tuned = default_model.predict(X_te), best_xgb.predict(X_te)
+    bands = demand_band_table(y_te, {"default": pred_default, "tuned": pred_tuned})
+    errors = {"default": error_summary(y_te, pred_default), "tuned": error_summary(y_te, pred_tuned)}
+    for name, e in errors.items():
+        print(f"   {name:<8} under-predicted {e['share_under_predicted']:.0%} | within 5 units {e['within_5_units']:.0%} | "
+              f"within 20% {e['within_20_percent']:.0%}")
+    importance = pd.DataFrame({"default_gain": default_model.feature_importances_,
+                               "tuned_gain": best_xgb.feature_importances_}, index=feature_names)
+    importance.index.name = "feature"
+    print(importance.sort_values("tuned_gain", ascending=False).head(8).round(4).to_string())
+
+    # Robustness
+    print(LINE + "\n5. Robustness: walk-forward retraining over the test period")
+    try:
+        wf = walk_forward(best, X_tr, y_tr, X_te, y_te, pred_tuned, meta_test)
+        for w in wf:
+            print(f"   {w['from']} → {w['to']}: trained-once RMSE {w['static']['rmse']:.3f} | retrained RMSE {w['retrained']['rmse']:.3f}")
+    except Exception as err:
+        wf = []
+        print(f"   (walk-forward skipped: {type(err).__name__}: {err})")
+
+    # Curves for the plots only; the test curve is never used to choose anything
+    evals = {}
+    for key, params in (("default_evals", {}), ("tuned_evals", best)):
+        m = new_model(params).fit(X_tr, y_tr, eval_set=[(X_tr, y_tr), (X_te, y_te)], verbose=False)
+        evals[key] = m.evals_result()
+    depth_curve = None
+    try:
+        tr_s, cv_s = validation_curve(new_model({k: v for k, v in best.items() if k != "max_depth"}), X_tr, y_tr,
+                                      param_name="max_depth", param_range=DEPTH_RANGE, cv=TimeSeriesSplit(n_splits=cv_splits),
+                                      scoring="neg_mean_squared_error")
+        depth_curve = {"depth": DEPTH_RANGE, "train_rmse": np.sqrt(-tr_s.mean(axis=1)), "cv_rmse": np.sqrt(-cv_s.mean(axis=1))}
+    except Exception as err:
+        print(f"   (validation curve skipped: {type(err).__name__}: {err})")
+
+    # Save (file names are read by xgboost_results.py)
+    print(LINE + "\n6. Saving")
+    cv_table = pd.DataFrame(xgb_search.cv_results_)
+    cv_table["cv_rmse"] = np.sqrt(-cv_table["mean_test_score"])
+    cv_table.to_csv(OUT_DIR / "tuning_trials.csv", index=False)
     importance.to_csv(OUT_DIR / "feature_importance.csv")
-    by_column.to_csv(OUT_DIR / "feature_importance_by_column.csv", index_label="column")
-    print(importance.round(4).to_string())
-    effects, pdp = business_effects(model, Xte, sample)
-    print("   Average effect on predicted units sold: " + ", ".join(f"{k} {v:+.1f}" for k, v in effects.items()))
+    bands.to_csv(OUT_DIR / "segment_errors.csv", index=False)
+    param_changes(default_model, best).to_csv(OUT_DIR / "param_changes.csv", index=False)
+    pd.DataFrame([{"block": w["block"], "from": w["from"], "to": w["to"], "n": w["n"],
+                   "static_rmse": w["static"]["rmse"], "retrained_rmse": w["retrained"]["rmse"]} for w in wf]
+                 ).to_csv(OUT_DIR / "walk_forward.csv", index=False)
 
-    # 6. Error analysis
-    print(LINE + "\n6. Error analysis")
-    seg = segment_table(test, y_arr, pred)
-    seg.to_csv(OUT_DIR / "segment_errors.csv", index=False)
-    save_predictions(test, y_arr, predict(default, Xte), pred)
-    error_analysis = error_summary(seg, y_arr, pred)
-    ea = error_analysis
-    print(f"   {ea['share_under_predicted']:.0%} of rows under-predicted | within 5 units: {ea['within_5_units']:.0%} | "
-          f"bias on the lowest / highest demand quarter: {ea['bias_lowest_demand_quarter']:+.1f} / "
-          f"{ea['bias_highest_demand_quarter']:+.1f} units")
-    print(f"   Hardest category (MAE): {ea['hardest_category']}, easiest: {ea['easiest_category']}")
-
-    # 7. Robustness
-    print(LINE + "\n7. Robustness")
-    stability = seed_stability(best, Xtr, ytr, Xte, yte)
-    print(f"   5 random seeds: RMSE {stability['rmse_mean']:.3f} ± {stability['rmse_std']:.3f}, "
-          f"R2 {stability['r2_mean']:.4f} ± {stability['r2_std']:.4f}")
-    wf = walk_forward(best, train, test, features, pred)
-    for w in wf:
-        print(f"   {w['from']} → {w['to']}: static RMSE {w['static']['rmse']:.3f} | retrained RMSE {w['retrained']['rmse']:.3f}")
-
-    # 8. Save everything (file names are read by xgboost_results.py, so keep them as they are)
-    print(LINE + "\n8. Saving")
-    plot_all({"y": y_arr, "pred": pred, "test": test, "default_test": dt, "tuned_test": tt, "segments": seg,
-              "importance": importance, "shap": sv, "X_shap": sample, "pdp": pdp, "evals": evals, "study": study,
-              "walk_forward": wf})
-    study.trials_dataframe().to_csv(OUT_DIR / "tuning_trials.csv", index=False)
-    joblib.dump(model, OUT_DIR / "model.joblib", compress=3)
-    joblib.dump(default, OUT_DIR / "model_default.joblib", compress=3)
+    preds = meta_test.copy()
+    preds["Units_Sold"], preds["pred_default"], preds["pred_tuned"], preds["pred_ensemble"] = y_te, pred_default, pred_tuned, ens_pred
+    preds["error"] = pred_tuned - y_te
+    preds["abs_error"] = preds["error"].abs()
+    preds["abs_error_default"] = np.abs(pred_default - y_te)
+    preds.to_csv(OUT_DIR / "predictions.csv", index=False)
+    preds.sort_values("abs_error", ascending=False).head(50).to_csv(OUT_DIR / "worst_predictions.csv", index=False)
     (OUT_DIR / "best_params.json").write_text(json.dumps(best, indent=2))
+
+    # The models were trained on arrays, so attach the column names (on copies) for the dashboard
+    final, before = copy.deepcopy(best_xgb), copy.deepcopy(default_model)
+    final.get_booster().feature_names = feature_names
+    before.get_booster().feature_names = feature_names
+    joblib.dump(final, OUT_DIR / "model.joblib", compress=3)
+    joblib.dump(before, OUT_DIR / "model_default.joblib", compress=3)
+
+    plot_all({"y": y_te, "pred_default": pred_default, "pred_tuned": pred_tuned, "default": default, "tuned": tuned,
+              "ensemble": ensemble, "bands": bands, "importance": importance, "search_results": cv_table,
+              "walk_forward": wf, "depth_curve": depth_curve, **evals})
+
     result = {
         "model": "XGBoost", "task": "regression", "target": TARGET, "quick_run": quick,
-        "n_train": len(train), "n_test": len(test), "features": features, "n_model_inputs": len(features),
-        "split": f"Train {train[DATE_COL].min().date()} to {train[DATE_COL].max().date()}; "
-                 f"test {test[DATE_COL].min().date()} to {test[DATE_COL].max().date()} (latest dates held out)",
+        "n_train": len(y_tr), "n_test": len(y_te), "features": feature_names, "n_model_inputs": len(feature_names),
         "validation": f"TimeSeriesSplit, {cv_splits} folds on the training period",
-        "tuning": {"method": "Optuna TPE + median pruner", "n_trials": n_trials,
-                   "n_pruned": int(sum(t.state.name == "PRUNED" for t in study.trials)), "best_cv_rmse": study.best_value},
-        "reference": ref, "default": default_res, "tuned": tuned_res, "ensemble": ensemble,
-        "feature_importance": importance.round(6).reset_index().to_dict("records"),
-        "effect_on_units": effects, "error_analysis": error_analysis,
-        "robustness": {"seed_stability": stability, "walk_forward": wf},
-        "run": {"seed": SEED, "seconds": round(time.time() - t0, 1), "xgboost": xgb.__version__,
-                "python": platform.python_version(), "finished": time.strftime("%Y-%m-%d %H:%M")},
+        "tuning": {"method": "RandomizedSearchCV" if search == "random" else "GridSearchCV", "settings_tried": len(cv_table),
+                   "best_cv_rmse": float(cv_table["cv_rmse"].min()), "worst_cv_rmse": float(cv_table["cv_rmse"].max())},
+        "reference": ref, "default": default, "tuned": tuned, "ensemble": ensemble, "improvement": improvement,
+        "error_analysis": errors, "robustness": {"walk_forward": wf},
+        "run": {"seed": SEED, "seconds": round(time.time() - t0, 1), "finished": time.strftime("%Y-%m-%d %H:%M")},
     }
-    (OUT_DIR / "metrics.json").write_text(json.dumps(result, indent=2, default=lambda o: o.item() if hasattr(o, "item") else str(o)))
+    (OUT_DIR / "metrics.json").write_text(json.dumps(_py(result), indent=2))
     print(f"   Saved to {OUT_DIR}  ({result['run']['seconds']:.0f}s in total)")
     return result
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Train, tune and evaluate the XGBoost demand regressor")
-    ap.add_argument("--trials", type=int, default=N_TRIALS, help=f"Optuna trials (default {N_TRIALS})")
-    ap.add_argument("--quick", action="store_true", help="fast smoke test (8 trials, 3 CV folds); not for final results")
+    ap = argparse.ArgumentParser(description="Train, tune and compare (before vs after) the XGBoost demand regressor")
+    ap.add_argument("--search", choices=["grid", "random"], default="grid")
+    ap.add_argument("--iter", type=int, default=RANDOM_ITER, help="settings tried by --search random")
+    ap.add_argument("--quick", action="store_true", help="fast smoke test; not for final results")
     a = ap.parse_args()
-    train_xgboost(n_trials=a.trials, quick=a.quick)
+    train_xgboost(search=a.search, n_iter=a.iter, quick=a.quick)

@@ -1,0 +1,5 @@
+family,best_cv_RMSE,test_MAE,test_RMSE,test_R2,alpha,l1_ratio,interactions,l1_selection,target,nonzero_coefs,chosen_by_cv
+OLS (base),11.201,8.5467,11.4716,0.5126,none,-,no,no,units,53,False
+Ridge,11.0438,8.4269,11.2821,0.5286,6.553,-,yes,yes,units,51,False
+Lasso,11.0433,8.4139,11.2913,0.5278,0.036325,1.0,yes,yes,units,34,True
+ElasticNet,11.0448,8.4257,11.2851,0.5283,0.0023234,0.2,yes,yes,units,51,False

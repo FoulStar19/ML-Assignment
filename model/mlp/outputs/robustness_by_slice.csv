@@ -1,0 +1,20 @@
+slice,value,rows,MAE,RMSE,R2,Bias
+Product_Category,Beauty,759,8.157,10.409,0.46,-0.011
+Product_Category,Clothing,1284,7.989,10.532,0.484,-0.135
+Product_Category,Electronics,1197,6.195,7.907,0.426,-0.063
+Product_Category,Groceries,2029,10.989,14.605,0.455,-0.954
+Product_Category,Home & Kitchen,1073,6.835,8.779,0.398,-0.07
+Product_Category,Sports,575,7.103,9.454,0.492,-0.545
+Product_Category,Toys,596,8.315,10.474,0.427,0.518
+Store_Type,Convenience Store,1663,8.151,10.77,0.513,-0.193
+Store_Type,Hypermarket,1846,9.167,12.436,0.543,-0.614
+Store_Type,Online Store,1159,7.149,9.389,0.49,0.336
+Store_Type,Supermarket,2845,8.355,11.11,0.533,-0.424
+Weather_Condition,Cloudy,1861,8.437,11.049,0.527,-0.409
+Weather_Condition,Rainy,1481,8.008,10.464,0.541,-0.292
+Weather_Condition,Snowy,596,7.417,9.923,0.536,-0.225
+Weather_Condition,Stormy,381,7.168,9.137,0.549,0.672
+Weather_Condition,Sunny,3194,8.71,11.895,0.537,-0.376
+Time period,T1: 2025-10-20 to 2026-03-14,2505,8.687,11.722,0.548,-0.845
+Time period,T2: 2026-03-14 to 2026-08-08,2504,7.639,10.08,0.512,0.225
+Time period,T3: 2026-08-08 to 2026-12-31,2504,8.645,11.534,0.544,-0.287

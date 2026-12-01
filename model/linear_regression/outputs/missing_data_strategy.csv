@@ -1,0 +1,4 @@
+strategy,train_rows,cv_RMSE,cv_MAE,cv_R2
+A complete-case (dropna),16780,11.2119,8.5402,0.4836
+B median / mode impute,17487,11.2167,8.531,0.4822
+C iterative (MICE-style),17487,11.2137,8.5321,0.4824

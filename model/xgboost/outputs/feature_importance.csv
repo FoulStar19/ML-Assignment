@@ -1,0 +1,54 @@
+feature,default_gain,tuned_gain
+Month,0.0083770165,0.01239001
+Unit_Price,0.017791875,0.026393386
+Discount_Percent,0.008504481,0.0055151964
+Marketing_Spend,0.04387446,0.10996674
+Customer_Footfall,0.028440094,0.07096142
+Log_Effective_Price,0.08502083,0.19033694
+Price_Gap,0.020617591,0.04295139
+Product_Category_Beauty,0.022443924,0.013102611
+Product_Category_Clothing,0.028840883,0.009331228
+Product_Category_Electronics,0.01908038,0.010793222
+Product_Category_Groceries,0.03928382,0.015176618
+Product_Category_Home & Kitchen,0.011844664,0.010369441
+Product_Category_Sports,0.013623543,0.004150956
+Product_Category_Toys,0.012737176,0.0041231033
+Product_Subcategory_Accessories,0.003502332,0.0
+Product_Subcategory_Action Figures,0.008654351,0.003194274
+Product_Subcategory_Audio,0.0040367446,0.0019208374
+Product_Subcategory_Beverages,0.009061694,0.0052215103
+Product_Subcategory_Board Games,0.009461449,0.0
+Product_Subcategory_Cookware,0.0070231385,0.0
+Product_Subcategory_Dairy,0.0129835205,0.010702087
+Product_Subcategory_Decor,0.007377236,0.0019894356
+Product_Subcategory_Educational,0.009340002,0.0033060696
+Product_Subcategory_Fitness,0.007869523,0.0014698667
+Product_Subcategory_Footwear,0.008886085,0.0
+Product_Subcategory_Fragrance,0.009402178,0.002340514
+Product_Subcategory_Fresh Produce,0.009265883,0.0026187587
+Product_Subcategory_Furniture,0.005578202,0.0
+Product_Subcategory_Haircare,0.0077722464,0.0
+Product_Subcategory_Kids,0.008652338,0.0
+Product_Subcategory_Laptop,0.0045326175,0.0
+Product_Subcategory_Makeup,0.008829268,0.004736208
+Product_Subcategory_Men,0.006669274,0.0
+Product_Subcategory_Mobile,0.0050642216,0.0
+Product_Subcategory_Outdoor,0.006853574,0.0
+Product_Subcategory_Puzzles,0.007820376,0.0
+Product_Subcategory_Skincare,0.0072732805,0.002339054
+Product_Subcategory_Snacks,0.010719309,0.0032157607
+Product_Subcategory_Sportswear,0.010266009,0.0
+Product_Subcategory_Storage,0.00929131,0.0
+Product_Subcategory_Team Sports,0.0069350284,0.0
+Product_Subcategory_Women,0.010407598,0.004036349
+Weather_Condition_Cloudy,0.013059888,0.023574043
+Weather_Condition_Rainy,0.008054734,0.00922847
+Weather_Condition_Snowy,0.011084161,0.0037938429
+Weather_Condition_Stormy,0.02874738,0.012706834
+Weather_Condition_Sunny,0.033724844,0.04467457
+Store_Type_Convenience Store,0.0093948115,0.012764403
+Store_Type_Hypermarket,0.008537433,0.0057799905
+Store_Type_Online Store,0.007613802,0.0
+Store_Type_Supermarket,0.007955847,0.0
+Promotion,0.087692745,0.121890366
+Holiday,0.20012482,0.19293457

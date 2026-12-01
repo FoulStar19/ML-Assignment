@@ -1,0 +1,5 @@
+strategy,evaluations,best_cv_RMSE,test_RMSE,test_MAE,test_R2,seconds,best_settings
+"Random search (used, 30 trials)",30,10.9373,11.1468,8.3359,0.5398,175.7852,"hidden=(64, 32), relu, alpha=1.44, lr=0.00131, batch=128, patience=15"
+Random search (30 trials),30,10.9373,11.1468,8.3359,0.5398,175.7852,"hidden=(64, 32), relu, alpha=1.44, lr=0.00131, batch=128, patience=15"
+Grid search,20,11.0207,11.1176,8.3649,0.5422,37.4499,"hidden=(64,), relu, alpha=0.01, lr=0.01, batch=128, patience=15"
+Bayesian optimisation,30,10.9511,11.0995,8.3339,0.5437,301.2796,"hidden=(256, 128), tanh, alpha=0.0113, lr=0.000199, batch=64, patience=10"

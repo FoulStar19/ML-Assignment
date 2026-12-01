@@ -1,0 +1,4 @@
+strategy,evaluations,best_cv_RMSE,test_RMSE,test_MAE,test_R2,seconds,best_settings
+Random search (used),40,11.0433,11.2913,8.4139,0.5278,12.8903,"Lasso alpha=0.03632, interactions=yes, l1_selection=yes, target=units"
+Grid search,40,11.0365,11.2779,8.4165,0.5289,8.4181,"Lasso alpha=0.01, interactions=yes, l1_selection=no, target=units"
+Bayesian optimisation,40,11.0311,11.2802,8.4137,0.5288,10.9917,"Lasso alpha=0.0177, interactions=yes, l1_selection=no, target=units"

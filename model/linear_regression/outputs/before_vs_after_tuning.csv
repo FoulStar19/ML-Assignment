@@ -1,0 +1,3 @@
+,MAE,RMSE,R2
+before tuning,8.5467,11.4716,0.5126
+after tuning,8.4139,11.2913,0.5278

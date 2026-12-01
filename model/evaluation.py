@@ -8,13 +8,16 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from sklearn.base import clone
 from sklearn.inspection import permutation_importance
-from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
-from sklearn.model_selection import learning_curve, validation_curve
+from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error, median_absolute_error
+from sklearn.model_selection import learning_curve, validation_curve, TimeSeriesSplit
+
+from data_transforming import CAT_COLS   # to add the one-hot columns back together in the importance plots
 
 LINE = "─" * 45
+CV_PLOTS = TimeSeriesSplit(n_splits=3)   # CV used by the learning / validation curves (time order is kept)
 
 # ─────────────────────────────────────────────
-# 1. EVALUATION METRICS (MAE, MSE, RMSE, R², MAPE, Bias)
+# 1. EVALUATION METRICS (MAE, MSE, RMSE, R², MAPE, WAPE, MedAE, Bias)
 # ─────────────────────────────────────────────
 def evaluate_model(y_true, y_pred):
     # Ensure inputs are numpy arrays
@@ -26,11 +29,16 @@ def evaluate_model(y_true, y_pred):
     mse = mean_squared_error(y_true, y_pred)
     rmse = np.sqrt(mse)
     r2 = r2_score(y_true, y_pred)
-    
+    medae = median_absolute_error(y_true, y_pred)
+
     # Calculate MAPE and handle division by zero
     with np.errstate(divide='ignore', invalid='ignore'):
         mape = np.mean(np.abs((y_true - y_pred) / y_true)) * 100
         mape = np.nan_to_num(mape)  # Replace NaN with 0
+
+        # WAPE = total absolute error / total actual sales (more stable than MAPE when some values are small)
+        wape = np.sum(np.abs(y_true - y_pred)) / np.sum(np.abs(y_true)) * 100
+        wape = np.nan_to_num(wape)
 
     # Calculate Bias
     bias = np.mean(y_pred - y_true)
@@ -41,6 +49,8 @@ def evaluate_model(y_true, y_pred):
         "RMSE": rmse,
         "R²": r2,
         "MAPE": mape,
+        "WAPE": wape,
+        "MedAE": medae,
         "Bias": bias
     }
 
@@ -52,6 +62,8 @@ def print_evaluation_metrics(metrics):
     print(f"Root Mean Squared Error (RMSE): {metrics['RMSE']:.4f}")
     print(f"R² Score: {metrics['R²']:.4f}")
     print(f"Mean Absolute Percentage Error (MAPE): {metrics['MAPE']:.2f}%")
+    print(f"Weighted Absolute Percentage Error (WAPE): {metrics['WAPE']:.2f}%")
+    print(f"Median Absolute Error (MedAE): {metrics['MedAE']:.4f}")
     print(f"Bias: {metrics['Bias']:.4f}")
     print(LINE + "\n")
 
@@ -71,17 +83,148 @@ def default_vs_tuned_model_comparison(y_true, y_pred_default, y_pred_tuned):
     
     return comparison_df
 
+# ─────────────────────────────────────────────
+# 1b. PRETTY PRINTING OF RESULTS
+# ─────────────────────────────────────────────
+MODEL_LABELS = {
+    "linear_regression": "Linear Regression (Ridge)",
+    "ridge": "Ridge Regression",
+    "random_forest": "Random Forest",
+    "xgboost": "XGBoost",
+    "mlp": "MLP",
+}
+METRIC_ORDER = ["MAE", "MSE", "RMSE", "R²", "MAPE", "WAPE", "MedAE", "Bias"]
+LOWER_IS_BETTER = {"MAE", "MSE", "RMSE", "MAPE", "WAPE", "MedAE"}   # R² is higher-is-better, Bias is best when closest to 0
+METRIC_FORMAT = {
+    "MAE": "{:,.3f}", "MSE": "{:,.3f}", "RMSE": "{:,.3f}",
+    "R²": "{:.4f}", "MAPE": "{:.2f}%", "WAPE": "{:.2f}%", "MedAE": "{:,.3f}", "Bias": "{:+,.3f}",
+}
+
+def _label(model_name):
+    return MODEL_LABELS.get(model_name, model_name)
+
+def _fmt(metric, value):
+    return METRIC_FORMAT[metric].format(value)
+
+def _print_table(headers, rows, left_cols=1):
+    # Plain-text table: first `left_cols` columns left-aligned, the rest right-aligned
+    widths = [max(len(str(h)), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
+    def line(cells):
+        return "  ".join(str(c).ljust(w) if i < left_cols else str(c).rjust(w)
+                         for i, (c, w) in enumerate(zip(cells, widths)))
+    print(line(headers))
+    print("  ".join("─" * w for w in widths))
+    for r in rows:
+        print(line(r))
+
+def _pct_change(old, new):
+    return (new - old) / abs(old) * 100 if old else float("nan")
+
 def compare_model_results(base_results, tuned_results, split="test_metrics"):
-    # base_results / tuned_results are the dicts returned by the train_*_base / train_*_tuned functions
-    # Rows = metrics, columns = each model's default and tuned versions
+    # base_results / tuned_results are the dicts returned by the train_*_base / train_*_tuned functions.
+    # Prints one table per model: default vs tuned, on the train and test sets side by side.
     data = {}
     for model_name in base_results:
-        data[f"{model_name} (Default)"] = base_results[model_name][split]
-        data[f"{model_name} (Tuned)"] = tuned_results[model_name][split]
+        base, tuned = base_results[model_name], tuned_results[model_name]
+        print(LINE)
+        print(f"{_label(model_name)} - default vs tuned")
+        print(LINE)
+        rows = [[m,
+                 _fmt(m, base["train_metrics"][m]), _fmt(m, base["test_metrics"][m]),
+                 _fmt(m, tuned["train_metrics"][m]), _fmt(m, tuned["test_metrics"][m])]
+                for m in METRIC_ORDER]
+        _print_table(["Metric", "Default train", "Default test", "Tuned train", "Tuned test"], rows)
+
+        rmse_change = _pct_change(base["test_metrics"]["RMSE"], tuned["test_metrics"]["RMSE"])
+        r2_gap = tuned["train_metrics"]["R²"] - tuned["test_metrics"]["R²"]
+        print(f"\nTest RMSE change from tuning : {rmse_change:+.1f}% ({'better' if rmse_change < 0 else 'worse'})")
+        print(f"Tuned R² gap (train - test)  : {r2_gap:.4f}  (large gap = overfitting)")
+        if "best_params" in tuned:
+            print(f"Best parameters              : {tuned['best_params']}")
+        print()
+
+        data[f"{model_name} (Default)"] = base[split]
+        data[f"{model_name} (Tuned)"] = tuned[split]
     comparison_df = pd.DataFrame(data)
     comparison_df.index.name = "Metric"
-    print(comparison_df.to_string())
     return comparison_df
+
+def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
+    # all_results = {model_name: {"default": {...train_metrics/test_metrics...}, "tuned": {...}}}
+    # Prints a final league table of every model (tuned versions, test set), best first.
+    if not all_results:
+        print("No model results to compare.")
+        return None
+
+    names = sorted(all_results, key=lambda n: all_results[n]["tuned"]["test_metrics"][rank_by])
+    print("\n" + "═" * 100)
+    print("MODEL COMPARISON - tuned models, evaluated on the test set")
+    print("═" * 100)
+    rows = []
+    for rank, n in enumerate(names, 1):
+        t = all_results[n]["tuned"]
+        rows.append([rank, _label(n)] + [_fmt(m, t["test_metrics"][m]) for m in METRIC_ORDER]
+                    + [_fmt("R²", t["train_metrics"]["R²"])])
+    _print_table(["Rank", "Model"] + METRIC_ORDER + ["Train R²"], rows, left_cols=2)
+    print(f"\nRanked by test {rank_by} (lower is better). Train R² is shown to help spot overfitting.")
+
+    # Best model per metric
+    print("\nBest model per metric:")
+    for m in METRIC_ORDER:
+        if m in LOWER_IS_BETTER:
+            best = min(names, key=lambda n: all_results[n]["tuned"]["test_metrics"][m])
+        elif m == "Bias":
+            best = min(names, key=lambda n: abs(all_results[n]["tuned"]["test_metrics"][m]))
+        else:
+            best = max(names, key=lambda n: all_results[n]["tuned"]["test_metrics"][m])
+        print(f"  {m:<5}: {_label(best)} ({_fmt(m, all_results[best]['tuned']['test_metrics'][m])})")
+
+    # Did tuning help?
+    print("\nEffect of tuning (test RMSE):")
+    tune_rows = []
+    for n in names:
+        d = all_results[n]["default"]["test_metrics"]["RMSE"]
+        t = all_results[n]["tuned"]["test_metrics"]["RMSE"]
+        tune_rows.append([_label(n), f"{d:,.3f}", f"{t:,.3f}", f"{_pct_change(d, t):+.1f}%"])
+    _print_table(["Model", "Default", "Tuned", "Change"], tune_rows)
+
+    winner = names[0]
+    w = all_results[winner]["tuned"]["test_metrics"]
+    print(f"\nBest overall: {_label(winner)} (test {rank_by} {_fmt(rank_by, w[rank_by])}, R² {w['R²']:.4f})")
+    print("═" * 100 + "\n")
+
+    # Numeric table (default + tuned, train + test) for saving
+    records = []
+    for n in names:
+        for version in ("default", "tuned"):
+            for split in ("train", "test"):
+                records.append({"Model": _label(n), "Version": version, "Split": split,
+                                **all_results[n][version][f"{split}_metrics"]})
+    df = pd.DataFrame(records)
+
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+        csv_path = os.path.join(output_dir, "model_comparison.csv")
+        df.to_csv(csv_path, index=False)
+        print(f"Comparison table saved to {csv_path}")
+        try:
+            matplotlib.use("Agg")
+            fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
+            labels = [_label(n) for n in names]
+            for ax, m in zip(axes, ["MAE", "RMSE", "R²"]):
+                vals = [all_results[n]["tuned"]["test_metrics"][m] for n in names]
+                bars = ax.bar(labels, vals, color="#4C78A8")
+                ax.bar_label(bars, labels=[_fmt(m, v) for v in vals], fontsize=8)
+                ax.set_title(f"Test {m}")
+                ax.tick_params(axis="x", rotation=20)
+            fig.suptitle("Tuned model comparison (test set)")
+            plot_path = os.path.join(output_dir, "model_comparison.png")
+            save_plot(fig, plot_path)
+            print(f"Comparison plot saved to {plot_path}")
+        except Exception as e:
+            plt.close("all")
+            print(f"[WARN] Could not create comparison plot: {e}")
+    return df
 
 # ─────────────────────────────────────────────
 # 2. GRAPH PLOTS
@@ -105,23 +248,23 @@ def residuals_plot(y_true, y_pred):
     ax.set_title('Residuals vs Predicted Values')
     return fig, ax
 
-def feature_importance_plot(feature_importances, feature_names):
+def feature_importance_plot(feature_importances, feature_names, title='Feature Importances'):
     fig, ax = plt.subplots(figsize=(10, 6))
     indices = np.argsort(feature_importances)[::-1]
     ax.bar(range(len(feature_importances)), feature_importances[indices], align='center')
     ax.set_xticks(range(len(feature_importances)))
     ax.set_xticklabels(np.array(feature_names)[indices], rotation=90)
-    ax.set_title('Feature Importances')
+    ax.set_title(title)
     ax.set_ylabel('Importance')
     return fig, ax
 
-def permutation_importance_plot(perm_importances, feature_names):
+def permutation_importance_plot(perm_importances, feature_names, title='Permutation Importances'):
     fig, ax = plt.subplots(figsize=(10, 6))
     indices = np.argsort(perm_importances)[::-1]
     ax.bar(range(len(perm_importances)), perm_importances[indices], align='center')
     ax.set_xticks(range(len(perm_importances)))
     ax.set_xticklabels(np.array(feature_names)[indices], rotation=90)
-    ax.set_title('Permutation Importances')
+    ax.set_title(title)
     ax.set_ylabel('Importance')
     return fig, ax
 
@@ -185,6 +328,42 @@ def confusion_matrix_plot(cm, class_names):
     
     return fig, ax
 
+def error_analysis_plot(y_true, y_pred, features, meta):
+    # Where does the model go wrong? Over time, per product category and with / without a promotion.
+    # `features` = the test inputs as a DataFrame, `meta` = the test Date / stock columns (same row order).
+    df = pd.DataFrame({
+        "Date": pd.to_datetime(meta["Date"]).values,
+        "actual": np.asarray(y_true),
+        "predicted": np.asarray(y_pred),
+    })
+    df["abs_error"] = (df["actual"] - df["predicted"]).abs()
+    df["Promotion"] = features["Promotion"].map({0: "No promotion", 1: "Promotion"}).values
+    cat_cols = [c for c in features.columns if c.startswith("Product_Category_")]
+    df["Category"] = features[cat_cols].idxmax(axis=1).str.replace("Product_Category_", "", regex=False).values
+
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
+    daily = df.groupby("Date")[["actual", "predicted"]].mean()
+    axes[0].plot(daily.index, daily["actual"], label="Actual", color="g")
+    axes[0].plot(daily.index, daily["predicted"], label="Predicted", color="r", alpha=0.8)
+    axes[0].set_title("Average daily Units_Sold (test period)")
+    axes[0].tick_params(axis="x", rotation=30)
+    axes[0].legend(loc="best")
+    df.groupby("Category")["abs_error"].mean().plot.bar(ax=axes[1], color="#4C78A8")
+    axes[1].set_title("MAE by product category")
+    axes[1].set_xlabel("")
+    df.groupby("Promotion")["abs_error"].mean().plot.bar(ax=axes[2], color="#4C78A8", rot=0)
+    axes[2].set_title("MAE with / without promotion")
+    axes[2].set_xlabel("")
+    return fig, axes
+
+def group_importances(values, names):
+    # One-hot columns (e.g. Product_Category_Toys) are added back together into their original feature
+    grouped = {}
+    for value, name in zip(np.asarray(values), names):
+        key = next((c for c in CAT_COLS if str(name).startswith(c + "_")), name)
+        grouped[key] = grouped.get(key, 0) + value
+    return np.array(list(grouped.values())), np.array(list(grouped.keys()))
+
 # ─────────────────────────────────────────────
 # 3. SHARED HELPER FUNCTIONS
 # ─────────────────────────────────────────────
@@ -203,12 +382,12 @@ def save_results(results, model_name, output_dir):
     os.makedirs(output_dir, exist_ok=True)
     results_path = os.path.join(output_dir, f"{model_name}_results.json")
     with open(results_path, 'w') as f:
-        json.dump(results, f, indent=4)
+        json.dump(results, f, indent=4, default=lambda o: o.item() if hasattr(o, "item") else str(o))   # numpy numbers -> plain numbers
     print(f"Results saved to {results_path}")
 
 def generate_model_plots(model, model_name, X_train, y_train, X_test, y_test, output_dir,
                          feature_names=None, importances=None, loss_curves=None,
-                         validation_param=None):
+                         validation_param=None, meta_test=None, slow_plots=True):
     
     matplotlib.use("Agg")  # save to files only, no GUI windows
     os.makedirs(output_dir, exist_ok=True)
@@ -237,26 +416,39 @@ def generate_model_plots(model, model_name, X_train, y_train, X_test, y_test, ou
     make("actual_vs_predicted", lambda: actual_vs_predicted_plot(y_true, y_pred))
     make("residuals", lambda: residuals_plot(y_true, y_pred))
 
+    # Error analysis (over time, by category, by promotion) needs the test dates
+    if meta_test is not None:
+        test_features = pd.DataFrame(np.asarray(X_test), columns=feature_names)
+        make("error_analysis", lambda: error_analysis_plot(y_true, y_pred, test_features, meta_test))
+
     if importances is not None:
         make("feature_importance", lambda: feature_importance_plot(*top_n(importances)))
+        make("feature_importance_grouped", lambda: feature_importance_plot(
+            *group_importances(importances, feature_names), title="Feature Importances (one-hot columns combined)"))
 
-    def perm_plot():
-        perm = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=42,
-                                      scoring="neg_mean_squared_error", n_jobs=1)
-        return permutation_importance_plot(*top_n(perm.importances_mean))
-    make("permutation_importance", perm_plot)
+    perm_cache = {}   # permutation importance is slow, so it is computed once and used by both plots
+    def perm_values():
+        if "values" not in perm_cache:
+            perm = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=42,
+                                          scoring="neg_mean_squared_error", n_jobs=1)
+            perm_cache["values"] = perm.importances_mean
+        return perm_cache["values"]
+    make("permutation_importance", lambda: permutation_importance_plot(*top_n(perm_values())))
+    make("permutation_importance_grouped", lambda: permutation_importance_plot(
+        *group_importances(perm_values(), feature_names), title="Permutation Importances (one-hot columns combined)"))
 
-    def lc_plot():
-        sizes, tr, te = learning_curve(clone(model), X_train, y_train, cv=3, scoring="r2",
-                                       train_sizes=np.linspace(0.2, 1.0, 5), n_jobs=1)
-        return plot_learning_curve(sizes, tr, te)
-    make("learning_curve", lc_plot)
+    if slow_plots:
+        def lc_plot():
+            sizes, tr, te = learning_curve(clone(model), X_train, y_train, cv=CV_PLOTS, scoring="r2",
+                                           train_sizes=np.linspace(0.2, 1.0, 5), n_jobs=1)
+            return plot_learning_curve(sizes, tr, te)
+        make("learning_curve", lc_plot)
 
     if validation_param is not None:
         name, values = validation_param
         def vc_plot():
             tr, te = validation_curve(clone(model), X_train, y_train, param_name=name,
-                                      param_range=values, cv=3, scoring="r2", n_jobs=1)
+                                      param_range=values, cv=CV_PLOTS, scoring="r2", n_jobs=1)
             return training_validation_curve_plot(values, tr, te, name)
         make(f"validation_curve_{name}", vc_plot)
 

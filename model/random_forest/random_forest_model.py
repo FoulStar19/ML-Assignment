@@ -1,10 +1,10 @@
 ﻿import os
 import sys
 
-from sklearn.model_selection import GridSearchCV
+from sklearn.model_selection import RandomizedSearchCV
 from sklearn.ensemble import RandomForestRegressor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from data_modeling import load_model_data, SEED
+from data_modeling import load_model_data, SEED, CV, N_ITER
 from model.evaluation import (
     evaluate_model, compare_model_results, save_results, save_model, generate_model_plots
 )
@@ -42,20 +42,26 @@ def train_random_forest_base():
 def train_random_forest_tuned():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
 
-    # Define hyperparameter grid for Random Forest
+    # Hyperparameters to search. Most of them limit how complex each tree can get (regularization):
+    # max_depth, min_samples_split, min_samples_leaf. max_features and max_samples make the trees
+    # more different from each other, which is what makes a forest better than a single tree.
     param_grid_rf = {
-        "n_estimators": [100, 300],
-        "max_depth": [10, 20, None],
-        "min_samples_leaf": [1, 3, 5],
+        "n_estimators": [100, 200, 300, 400],
+        "max_depth": [8, 10, 12, 15],
+        "min_samples_leaf": [1, 2, 3, 4],
+        "min_samples_split": [2, 5, 8, 10],
+        "max_features": ["sqrt", 0.7, 1.0]
     }
 
-    # Tune Random Forest Regressor
+    # Tune Random Forest Regressor: N_ITER random combinations, validated with time-ordered CV
     rf_model = RandomForestRegressor(random_state=SEED, n_jobs=-1)
-    rf_search = GridSearchCV(
+    rf_search = RandomizedSearchCV(
         rf_model,
         param_grid_rf,
-        cv=5,
+        n_iter=N_ITER,
+        cv=CV,
         scoring='neg_mean_squared_error',
+        random_state=SEED,
     )
     rf_search.fit(X_train, y_train)
 
@@ -89,7 +95,7 @@ def main():
     save_model(tuned_models["random_forest"], "random_forest_tuned", OUTPUT_DIR)
 
     # Plots for the tuned model
-    X_train, y_train, X_test, y_test, _ = load_model_data()
+    X_train, y_train, X_test, y_test, meta_test = load_model_data()
     feature_names = list(X_train.columns) if hasattr(X_train, "columns") else None
     best_rf = tuned_models["random_forest"]
 
@@ -101,7 +107,10 @@ def main():
         feature_names=feature_names,
         importances=best_rf.feature_importances_,
         validation_param=("max_depth", [3, 5, 10, 15, 20]),
+        meta_test=meta_test,
     )
+
+    return base_results, tuned_results
 
 if __name__ == "__main__":
     main()

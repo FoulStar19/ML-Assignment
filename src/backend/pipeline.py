@@ -15,6 +15,7 @@ sys.path.insert(0, ROOT_DIR)
 RAW_DATA_FILE = os.path.join(ROOT_DIR, "data", "raw", "retail_sales_forecast_dataset.csv")
 PROCESSED_DATA_DIR = os.path.join(ROOT_DIR, "data", "processed")
 PROCESSED_DATA_FILE = os.path.join(PROCESSED_DATA_DIR, "retail_store_inventory_processed.csv")
+MODEL_COMPARISON_DIR = os.path.join(ROOT_DIR, "model", "comparison")
 
 
 def run_pipeline(run_training=True, outlier_action="report"):
@@ -52,7 +53,13 @@ def run_pipeline(run_training=True, outlier_action="report"):
     # ─────────────────────────────────────────────
     if run_training:
         from data_training import train_models
-        train_models()
+        all_results = train_models()
+
+        # ─────────────────────────────────────────────
+        # 7. COMPARE ALL MODELS
+        # ─────────────────────────────────────────────
+        from model.evaluation import compare_all_models
+        compare_all_models(all_results, output_dir=MODEL_COMPARISON_DIR)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Load -> clean -> transform -> split/encode -> train the models")

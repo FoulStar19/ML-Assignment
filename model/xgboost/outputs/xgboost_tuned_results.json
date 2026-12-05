@@ -1,0 +1,46 @@
+{
+    "xgboost": {
+        "best_params": {
+            "subsample": 0.85,
+            "reg_lambda": 10,
+            "reg_alpha": 0,
+            "objective": "count:poisson",
+            "n_estimators": 300,
+            "min_child_weight": 5,
+            "max_depth": 3,
+            "learning_rate": 0.1,
+            "gamma": 0.5,
+            "colsample_bytree": 1.0
+        },
+        "train_metrics": {
+            "MAE": 7.855926990509033,
+            "MSE": 104.37328338623047,
+            "RMSE": 10.216324357920048,
+            "R\u00b2": 0.5647220611572266,
+            "MAPE": 44.54302025397319,
+            "WAPE": 30.691343166466023,
+            "MedAE": 6.300342559814453,
+            "Bias": 0.007501481129782697
+        },
+        "test_metrics": {
+            "MAE": 8.251890182495117,
+            "MSE": 119.9270248413086,
+            "RMSE": 10.951119798509584,
+            "R\u00b2": 0.5558459758758545,
+            "MAPE": 45.106027985030586,
+            "WAPE": 30.970663598153823,
+            "MedAE": 6.447193145751953,
+            "Bias": -0.29431109394767574
+        },
+        "cv": {
+            "cv_rmse_mean": 10.918109981748483,
+            "cv_rmse_std": 0.39342726130783157,
+            "cv_folds": 5
+        },
+        "timing": {
+            "tuning_seconds": 44.05911129992455,
+            "fit_seconds": 0.39997315406799316,
+            "predict_ms_per_1000": 0.8129508927629105
+        }
+    }
+}

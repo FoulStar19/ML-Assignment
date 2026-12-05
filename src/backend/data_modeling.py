@@ -3,6 +3,7 @@ import os
 import joblib
 import pandas as pd
 from sklearn.compose import ColumnTransformer
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from data_loading import load_processed
@@ -17,6 +18,8 @@ FEATURES = FLAG_COLS + NUM_COLS + CAT_COLS          # the 13 model features (raw
 NON_FEATURE_COLS = [TARGET, DATE_COL] + STOCK_COLS  # in train.csv / test.csv but never given to a model
 TEST_FRACTION = 0.30                                # most recent 30% of dates
 SEED = 42                                           # random seed used by every model
+CV = TimeSeriesSplit(n_splits=5)                    # cross-validation used by every model: each fold trains on the past and validates on the next block of dates
+N_ITER = 20                                         # random combinations tried by RandomizedSearchCV
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODEL_DATA_DIR = os.path.join(ROOT_DIR, "data", "processed")
@@ -92,6 +95,10 @@ def load_train_test():
             raise FileNotFoundError(f"{f} not found; run `python pipeline.py --skip-training` first.")
     train = pd.read_csv(TRAIN_FILE, parse_dates=[DATE_COL])
     test = pd.read_csv(TEST_FILE, parse_dates=[DATE_COL])
+    if train.empty or test.empty:
+        raise ValueError("train.csv or test.csv is empty; re-run the pipeline.")
+    if train.isna().any().any() or test.isna().any().any():
+        raise ValueError("train.csv or test.csv contains missing values; re-run the pipeline.")
     if get_feature_columns(train) != get_feature_columns(test):
         raise ValueError("train.csv and test.csv have different feature columns; re-run the pipeline.")
     # The split must be by time with no overlap, otherwise the test score would be too optimistic.

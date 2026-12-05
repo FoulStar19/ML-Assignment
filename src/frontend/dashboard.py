@@ -11,8 +11,10 @@ import streamlit as st
 
 from . import charts, data, predictor, recommender as rec
 from .comparison import comparison_tab
+from .charts import cards
 from .config import (MODELS, TEST_FILE, DATE_COL, HIGH_DEMAND_PCT, OVERSTOCK_DAYS, STATUS_COLORS, STATUS_ICONS, TARGET,
                      TARGET_DAYS, UNDERSTOCK_DAYS)
+from model.evaluation import evaluate_model     # same metric code as the training scripts (config puts the project root on sys.path)
 
 try:                                   # newer Streamlit uses width="stretch"; older versions use use_container_width
     import inspect
@@ -31,12 +33,14 @@ CSS = """
 div[data-testid="stMetric"] {background: rgba(128,128,128,0.08); border-radius: 10px; padding: 8px 12px;}
 div[data-testid="stMetricValue"] {font-size: 1.6rem;}
 /* Cards that wrap long text instead of truncating it */
-.card-grid {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem;}
+.card-grid {display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem;}
 @media (max-width: 900px) {.card-grid {grid-template-columns: repeat(2, minmax(0, 1fr));}}
 .card {background: rgba(128,128,128,0.08); border-radius: 10px; padding: 8px 12px;}
 .card .lbl {font-size: 0.85rem; opacity: 0.75;}
 .card .val {font-size: 1.25rem; line-height: 1.3; overflow-wrap: anywhere;}
 .card .sub {font-size: 0.8rem; opacity: 0.7; overflow-wrap: anywhere;}
+.card .sub.good {color: #2ca02c; opacity: 1;}
+.card .sub.bad {color: #d62728; opacity: 1;}
 /* Predict & recommend: the scenario form stays on screen while you read the results */
 div[data-testid="stColumn"]:has(.sticky-form) {position: sticky; top: 3.5rem; align-self: flex-start; max-height: calc(100vh - 4.5rem); overflow-y: auto;}
 div[data-testid="column"]:has(.sticky-form) {position: sticky; top: 3.5rem; align-self: flex-start; max-height: calc(100vh - 4.5rem); overflow-y: auto;}
@@ -86,13 +90,6 @@ def _box():
         return st.container()
 
 
-def cards(items):
-    """Metric-style cards that wrap long text instead of truncating it. items = [(label, value, subtext), ...]"""
-    html = "".join(f'<div class="card"><div class="lbl">{l}</div><div class="val">{v}</div><div class="sub">{s}</div></div>'
-                   for l, v, s in items)
-    st.markdown(f'<div class="card-grid">{html}</div>', unsafe_allow_html=True)
-
-
 def _group_table(table, field):
     """One row per store / category / subcategory: how many records are in each status and how many units to move."""
     flags = table.assign(_u=table["Status"] == rec.UNDER, _o=table["Status"] == rec.OVER)
@@ -131,17 +128,15 @@ def overview_tab(meta, X, spec, rules, period):
         return
 
     n = len(table)
-    c = st.columns(4)
-    c[0].metric("Records", f"{n:,}", f"{period[0]:%d %b} to {period[1]:%d %b %Y}", delta_color="off")
-    for col, stat in zip(c[1:], STATUS_COLORS):
-        k = int((table["Status"] == stat).sum())
-        col.metric(f"{STATUS_ICONS[stat]} {stat}", f"{k:,}", f"{k / n:.0%} of records", delta_color="off")
-    c = st.columns(4)
-    c[0].metric("⭐ High demand", f"{int(table['High_Demand'].sum()):,}", f"{table['High_Demand'].mean():.0%} of records", delta_color="off")
-    c[1].metric("Units to replenish", f"{int(table['Order_Qty'].sum()):,}", "across understocked records", delta_color="off")
-    c[2].metric("Excess units", f"{int(table['Excess_Units'].sum()):,}", "above target, overstocked records", delta_color="off")
-    c[3].metric("Median days of cover", f"{table['Cover_Days'].median():.1f}",
-                f"limits: {rules.understock_days} to {rules.overstock_days} days", delta_color="off")
+    # Cards (not st.metric) so the full wording is shown instead of being cut with "..."
+    status_cards = [(f"{STATUS_ICONS[stat]} {stat}", f"{int((table['Status'] == stat).sum()):,}",
+                     f"{(table['Status'] == stat).mean():.0%} of records") for stat in STATUS_COLORS]
+    cards([("Records", f"{n:,}", f"{period[0]:%d %b} to {period[1]:%d %b %Y}")] + status_cards)
+    cards([("⭐ High demand", f"{int(table['High_Demand'].sum()):,}", f"{table['High_Demand'].mean():.0%} of records"),
+           ("Units to replenish", f"{int(table['Order_Qty'].sum()):,}", "across understocked records"),
+           ("Excess units", f"{int(table['Excess_Units'].sum()):,}", "above target, overstocked records"),
+           ("Median days of cover", f"{table['Cover_Days'].median():.1f}",
+            f"limits: {rules.understock_days} to {rules.overstock_days} days")])
 
     t_charts, t_list, t_group = st.tabs(["📈 Charts", "📋 Priority list", "🏬 Store & category breakdown"])
 
@@ -211,7 +206,9 @@ def predict_tab(models, spec, rules):
         # (A product ID is not tied to one category in this dataset, so the product list depends on the three above it.)
         a, b = st.columns(2)
         store = a.selectbox("Store", lk["stores"])
-        date = b.date_input("Date", dt.date(2026, 12, 31), min_value=lk["date_min"], max_value=dt.date(2027, 12, 31))
+        today = dt.date.today()                                    # the computer's date; the picker allows one year ahead
+        last_day = max(today + dt.timedelta(days=365), lk["date_min"])
+        date = b.date_input("Date", min(max(today, lk["date_min"]), last_day), min_value=lk["date_min"], max_value=last_day)
         a, b = st.columns(2)
         category = a.selectbox("Category", data.categories_in_store(store))
         subcategory = b.selectbox("Subcategory", data.subcategories_in_store(store, category))
@@ -389,16 +386,8 @@ def replenish_panel(pred, inventory, start, rules, res):
 
 
 # ─────────────────────────────────────────────
-# Tab 3: Model comparison (score() is also used by the sidebar; the tab itself is in comparison.py)
+# Tab 3: Model comparison (the tab itself is in comparison.py; the metrics come from model/evaluation.py)
 # ─────────────────────────────────────────────
-def score(y, p):
-    y, p = np.asarray(y, float), np.asarray(p, float)
-    err = p - y
-    ss_res, ss_tot = (err ** 2).sum(), ((y - y.mean()) ** 2).sum()
-    return {"MAE": np.abs(err).mean(), "MSE": (err ** 2).mean(), "RMSE": np.sqrt((err ** 2).mean()),
-            "R²": 1 - ss_res / ss_tot, "WAPE": np.abs(err).sum() / y.sum(), "Bias": err.mean()}
-
-
 # ─────────────────────────────────────────────
 # Entry point
 # ─────────────────────────────────────────────
@@ -421,7 +410,7 @@ def run():
 
     mtime = TEST_FILE.stat().st_mtime
     meta, X, y = data.load_test(mtime)
-    st.session_state["rmse_by_model"] = {m.name: score(y, predictor.predict_test(m, X))["RMSE"] for m in models}
+    st.session_state["rmse_by_model"] = {m.name: evaluate_model(y, predictor.predict_test(m, X))["RMSE"] for m in models}
     spec, rules, period = sidebar(models, data.train_sales_distribution(), meta[DATE_COL])
     st.sidebar.subheader("Supplier lead time")
     st.sidebar.slider("Days from placing an order to delivery", 1, 30, 7, key="lead_time_days")
@@ -436,4 +425,4 @@ def run():
     with tab2:
         predict_tab(models, spec, rules)
     with tab3:
-        comparison_tab(meta, X, y)
+        comparison_tab(meta, X, y, rules)

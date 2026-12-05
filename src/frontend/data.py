@@ -17,7 +17,7 @@ def load_processed():
 
 
 @st.cache_data(show_spinner="Loading test period...")
-def load_test(_mtime):
+def load_test(mtime):          # no leading underscore: Streamlit only hashes arguments without one, so a new file time reloads the data
     """The held-out test rows: readable details (meta), encoded model inputs (X) and the actual Units_Sold (y)."""
     test = pd.read_csv(TEST_FILE, parse_dates=[DATE_COL])
     labels = (load_processed()[["Transaction_ID", "Product_Category", "Product_Subcategory", "Store_Type"]]

@@ -1,9 +1,25 @@
 import altair as alt
 import pandas as pd
+import streamlit as st
 
 from .config import STATUS_COLORS
 
 STATUS_SCALE = alt.Scale(domain=list(STATUS_COLORS), range=list(STATUS_COLORS.values()))
+
+
+def cards(items, cols=4):
+    """Metric-style cards that wrap long text instead of truncating it (st.metric cuts long text with "...").
+
+    items = [(label, value, subtext), ...] or [(label, value, subtext, tone), ...] where tone is "good" or "bad"
+    (colours the subtext green / red). The .card styles are in dashboard.CSS. Lives here because both
+    dashboard.py and comparison.py import this module (comparison.py cannot import dashboard.py: circular)."""
+    html = ""
+    for item in items:
+        label, value, sub = item[:3]
+        tone = item[3] if len(item) > 3 and item[3] else ""
+        html += (f'<div class="card"><div class="lbl">{label}</div><div class="val">{value}</div>'
+                 f'<div class="sub {tone}">{sub}</div></div>')
+    st.markdown(f'<div class="card-grid" style="--cols:{cols}">{html}</div>', unsafe_allow_html=True)
 
 
 def status_bar(df):
@@ -143,7 +159,7 @@ def replenish_timeline(proj, limit_units, order_date, arrival_date):
 # ─────────────────────────────────────────────
 # Model comparison tab (default vs tuned versions of every model)
 # ─────────────────────────────────────────────
-VERSION_SCALE = alt.Scale(domain=["Default", "Tuned"], range=["#9aa5b1", "#2a7ab0"])
+VERSION_SCALE = alt.Scale(domain=["Default", "Tuned", "Baseline"], range=["#9aa5b1", "#2a7ab0", "#e0a030"])
 SERIES_SCALE = alt.Scale(domain=["Actual", "Predicted"], range=["#2ca02c", "#d62728"])
 
 
@@ -208,6 +224,22 @@ def tuning_effect(df, height=None):
     return (bars + labels + zero).properties(height=height or _chart_height(len(d)))
 
 
+def baseline_change(df, height=None):
+    """Change in test RMSE (%) of every model vs the Linear Regression baseline (green = better than the baseline)."""
+    d = df.copy()
+    d["Pos"] = d["Change"].clip(lower=0)
+    y = alt.Y("Variant:N", sort="x", title=None, axis=alt.Axis(labelLimit=240))
+    bars = (alt.Chart(d).mark_bar(cornerRadiusEnd=4)
+            .encode(y=y, x=alt.X("Change:Q", title="Change in test RMSE vs the baseline (%)"),
+                    color=alt.condition("datum.Change < 0", alt.value("#2ca02c"), alt.value("#d62728")),
+                    tooltip=["Variant", alt.Tooltip("Baseline RMSE:Q", format=".3f"), alt.Tooltip("RMSE:Q", format=".3f"),
+                             alt.Tooltip("Change:Q", format="+.1f")]))
+    labels = (alt.Chart(d).mark_text(align="left", baseline="middle", dx=5, fontSize=11)
+              .encode(y=y, x=alt.X("Pos:Q", title=None), text=alt.Text("Change:Q", format="+.1f")))
+    zero = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color="#444").encode(x="x:Q")
+    return (bars + labels + zero).properties(height=height or _chart_height(len(d)))
+
+
 def rank_heatmap(long, variant_order, metric_order, height=None):
     """Rank (1 = best) of every variant on every metric."""
     n = max(int(long["Rank"].max()), 2)
@@ -256,3 +288,16 @@ def monthly_error(df):
                     y=alt.Y("MAE:Q", title="MAE (units)"),
                     tooltip=["Month", alt.Tooltip("MAE:Q", format=".2f"), "Records"])
             .properties(height=240))
+
+
+def confusion_matrix(conf):
+    """Heat map of a status confusion matrix (rows = right status, columns = recommended status)."""
+    order = list(conf.index)
+    d = conf.rename_axis("Right", axis=0).rename_axis("Recommended", axis=1).stack().rename("Records").reset_index()
+    base = alt.Chart(d).encode(x=alt.X("Recommended:N", sort=order, title="Recommended from the forecast"),
+                               y=alt.Y("Right:N", sort=order, title="Right status (from actual sales)"))
+    heat = base.mark_rect().encode(color=alt.Color("Records:Q", legend=None, scale=alt.Scale(scheme="blues")))
+    text = base.mark_text(fontSize=13).encode(
+        text=alt.Text("Records:Q", format=","),
+        color=alt.condition(alt.datum.Records > float(d["Records"].max()) * 0.5, alt.value("white"), alt.value("black")))
+    return (heat + text).properties(height=220)

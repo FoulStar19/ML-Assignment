@@ -1,18 +1,39 @@
-import copy
 import os
 import sys
+import time
 
 import numpy as np
 from sklearn.model_selection import RandomizedSearchCV
 from xgboost import XGBRegressor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from data_modeling import load_model_data, SEED, CV, N_ITER
+from src.backend.data_modeling import load_model_data, SEED, CV, N_ITER
 from model.evaluation import (
+    cv_summary, cv_evaluate, predict_speed,
     evaluate_model, compare_model_results, save_results, save_model, generate_model_plots
 )
 
-# Models, results and plots are saved in an "outputs" folder inside this model's folder
+# Models, results and plots are saved in an "outputs" folder inside this model's folder.
+# Each model is saved once; the dashboard (src/frontend/config.py) loads the tuned file from here.
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
+
+# Hyperparameters to search. Defined once here: the dashboard (comparison.py) imports this same dict,
+# so the search space it displays can never drift from what was actually tuned.
+# Regularization comes from: max_depth, min_child_weight, gamma (limit the tree), subsample and
+# colsample_bytree (each tree sees only part of the data), reg_alpha and reg_lambda (L1 / L2 penalty
+# on the leaf values). Units_Sold is a count, so count:poisson is tried next to the normal squared
+# error objective.
+PARAM_GRID_XGB = {
+    "n_estimators": [100, 300, 500],
+    "max_depth": [3, 5, 7],
+    "learning_rate": [0.03, 0.05, 0.1],
+    "subsample": [0.7, 0.85, 1.0],
+    "colsample_bytree": [0.6, 0.8, 1.0],
+    "min_child_weight": [1, 5, 10],
+    "gamma": [0, 0.1, 0.5],
+    "reg_alpha": [0, 0.1, 1.0],
+    "reg_lambda": [1, 5, 10],
+    "objective": ["reg:squarederror", "count:poisson"],
+}
 
 def _to_float32(X):
     # Plain float32 arrays instead of DataFrames (avoids XGBoost's pandas/columnar path)
@@ -27,7 +48,9 @@ def train_xgboost_base():
 
     # Train a base XGBoost model
     xgb_model = XGBRegressor(random_state=SEED)
+    t0 = time.perf_counter()
     xgb_model.fit(X_train, y_train)
+    fit_seconds = time.perf_counter() - t0
 
     # Evaluate on the held-out (most recent) test dates
     train_pred_xgb = xgb_model.predict(X_train)
@@ -36,7 +59,9 @@ def train_xgboost_base():
     results = {
         "xgboost": {
             "train_metrics": evaluate_model(y_train, train_pred_xgb),
-            "test_metrics": evaluate_model(y_test, test_pred_xgb)
+            "test_metrics": evaluate_model(y_test, test_pred_xgb),
+            "cv": cv_evaluate(xgb_model, X_train, y_train, CV),   # same folds as the tuned search, so the CV RMSE is comparable
+            "timing": {"fit_seconds": fit_seconds, "predict_ms_per_1000": predict_speed(xgb_model, X_test)}
         }
     }
     return results, {"xgboost": xgb_model}
@@ -48,35 +73,20 @@ def train_xgboost_tuned():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
     X_train, X_test = _to_float32(X_train), _to_float32(X_test)
 
-    # Hyperparameters to search. Regularization comes from: max_depth, min_child_weight, gamma
-    # (limit the tree), subsample and colsample_bytree (each tree sees only part of the data),
-    # reg_alpha and reg_lambda (L1 / L2 penalty on the leaf values). Units_Sold is a count, so
-    # count:poisson is tried next to the normal squared error objective.
-    param_grid_xgb = {
-        "n_estimators": [100, 300, 500],
-        "max_depth": [3, 5, 7],
-        "learning_rate": [0.03, 0.05, 0.1],
-        "subsample": [0.7, 0.85, 1.0],
-        "colsample_bytree": [0.6, 0.8, 1.0],
-        "min_child_weight": [1, 5, 10],
-        "gamma": [0, 0.1, 0.5],
-        "reg_alpha": [0, 0.1, 1.0],
-        "reg_lambda": [1, 5, 10],
-        "objective": ["reg:squarederror", "count:poisson"],
-    }
-
     # Tune XGBoost Regressor: N_ITER random combinations, validated with time-ordered CV
     # (XGBoost threads inside, the search runs in the main process)
     xgb_model = XGBRegressor(random_state=SEED, n_jobs=-1)
     xgb_search = RandomizedSearchCV(
         xgb_model,
-        param_grid_xgb,
+        PARAM_GRID_XGB,
         n_iter=N_ITER,
         cv=CV,
         scoring='neg_mean_squared_error',
         random_state=SEED,
     )
+    t0 = time.perf_counter()
     xgb_search.fit(X_train, y_train)
+    tuning_seconds = time.perf_counter() - t0
 
     best_xgb = xgb_search.best_estimator_
 
@@ -88,7 +98,10 @@ def train_xgboost_tuned():
         "xgboost": {
             "best_params": xgb_search.best_params_,
             "train_metrics": evaluate_model(y_train, train_pred_xgb),
-            "test_metrics": evaluate_model(y_test, test_pred_xgb)
+            "test_metrics": evaluate_model(y_test, test_pred_xgb),
+            "cv": cv_summary(xgb_search),
+            "timing": {"tuning_seconds": tuning_seconds, "fit_seconds": float(getattr(xgb_search, "refit_time_", float("nan"))),
+                       "predict_ms_per_1000": predict_speed(best_xgb, X_test)}
         }
     }
     return results, {"xgboost": best_xgb}
@@ -113,12 +126,6 @@ def main():
     X_train, X_test = _to_float32(X_train), _to_float32(X_test)
     best_xgb = tuned_models["xgboost"]
 
-    # Model file used by the dashboard. It was trained on plain arrays, so attach the column
-    # names (on a copy, so the model used for the plots below is untouched).
-    dashboard_xgb = copy.deepcopy(best_xgb)
-    dashboard_xgb.get_booster().feature_names = feature_names
-    save_model(dashboard_xgb, "model", OUTPUT_DIR)
-
     # Refit the best configuration with an eval set to record loss per boosting round (for the plot only).
     # The last 15% of the training dates are used as the validation curve, so the test set is never used here.
     n_val = int(len(X_train) * 0.15)
@@ -132,7 +139,7 @@ def main():
         best_xgb, "xgboost_tuned", X_train, y_train, X_test, y_test, OUTPUT_DIR,
         feature_names=feature_names,
         importances=best_xgb.feature_importances_,
-        loss_curves=(evals["validation_0"]["rmse"], evals["validation_1"]["rmse"]),
+        loss_curves=(evals["validation_0"]["rmse"], evals["validation_1"]["rmse"], "Boosting round", "RMSE (units sold)"),
         validation_param=("max_depth", [2, 3, 5, 7, 9]),
         meta_test=meta_test,
     )

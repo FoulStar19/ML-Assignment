@@ -4,27 +4,23 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from .config import FEATURES, MODELS, PREPROCESSOR_FILE, VARIANTS, ModelSpec
+from .config import FEATURES, MODELS, PREPROCESSOR_FILE, TEST_FILE, VARIANTS, ModelSpec
 
 
 class LoadedModel:
     """One trained model behind a single predict(X) call. X = encoded model inputs (as in train.csv).
 
-    `spec` is a ModelSpec or a VariantSpec (anything with name, kind and file)."""
+    `spec` is a ModelSpec or a VariantSpec (anything with name and file)."""
 
     def __init__(self, spec):
         obj = joblib.load(spec.file)
-        self.name, self.kind = spec.name, spec.kind
-        if spec.kind == "mlp":                       # list of networks to average
-            self.members, self.columns = obj["models"], obj["features"]
-        elif spec.kind == "linear":
-            self.members, self.columns = [obj["model"]], obj["features"]
-        else:
-            names = getattr(obj, "feature_names_in_", None)
-            self.members, self.columns = [obj], (list(names) if names is not None else [])
+        self.name = spec.name
+        names = getattr(obj, "feature_names_in_", None)
+        self.columns = list(names) if names is not None else []
+        self.members = [obj]
         self.estimator = obj
-        # XGBoost trained on plain arrays (the default / tuned files) has no column names, so it is given a float32 array
-        self.as_array = spec.kind == "plain" and not self.columns and hasattr(obj, "get_booster")
+        # XGBoost trained on plain arrays has no column names, so it is given a float32 array
+        self.as_array = not self.columns and hasattr(obj, "get_booster")
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         X = X[self.columns] if self.columns else X
@@ -38,8 +34,10 @@ def available_models():
     return [m for m in MODELS if m.file.exists()]
 
 
+# Cached functions: an argument starting with "_" is NOT part of Streamlit's cache key. The file time stamps below
+# have no underscore on purpose, so retraining a model (or rebuilding the test file) refreshes the cache.
 @st.cache_resource(show_spinner="Loading model...")
-def load_model(name, _mtime):
+def load_model(name, mtime):
     spec = next(m for m in MODELS if m.name == name)
     return LoadedModel(spec)
 
@@ -74,16 +72,17 @@ def encode(df_processed: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner="Scoring the test period...")
-def test_predictions(name, _mtime, _X):
+def test_predictions(name, model_mtime, data_stamp, _X):
     spec = next(m for m in MODELS if m.name == name)
     return get_model(spec).predict(_X)
 
 
 def predict_test(spec: ModelSpec, X) -> np.ndarray:
-    return test_predictions(spec.name, spec.file.stat().st_mtime, X)
+    """Predictions of a sidebar model on the test rows (cached; refreshed when the model or the test file changes)."""
+    return test_predictions(spec.name, spec.file.stat().st_mtime, TEST_FILE.stat().st_mtime, X)
 
 # ─────────────────────────────────────────────
-# The 8 models of the Model comparison tab (4 algorithms x default / tuned)
+# The 9 models of the Model comparison tab (4 algorithms x default / tuned + the Linear Regression baseline)
 # ─────────────────────────────────────────────
 def available_variants():
     return [v for v in VARIANTS if v.model_file.exists()]

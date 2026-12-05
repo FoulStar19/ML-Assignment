@@ -30,6 +30,9 @@ RATING_COLS = ["Customer_Satisfaction", "Supplier_Rating"] # 1-5 scores
 OUTLIER_COLS = ["Units_Sold", "Unit_Price", "Inventory_Level", "Customer_Footfall", "Marketing_Spend"]
 OUTLIER_GROUP = "Product_Category"
 
+# Every column the cleaning steps read: checked once up front so a wrong file fails with one clear message
+REQUIRED_COLS = sorted(set(NUMERIC_COLS + TEXT_COLS + FLAG_COLS + [ID_COL, DATE_COL]))
+
 
 # ─────────────────────────────────────────────
 # 2. DATA CLEANING
@@ -38,6 +41,11 @@ def data_clean(df_load, outlier_action="report"):
 
     if outlier_action not in ("report", "cap"):
         raise ValueError("outlier_action must be 'report' or 'cap'")
+    missing_cols = [col for col in REQUIRED_COLS if col not in df_load.columns]
+    if missing_cols:
+        raise ValueError(f"Raw data is missing expected columns: {missing_cols}")
+    if df_load.empty:
+        raise ValueError("Raw data has no rows to clean.")
     df_clean = df_load.copy()
     rows_in = len(df_clean)
 
@@ -63,7 +71,8 @@ def data_clean(df_load, outlier_action="report"):
     print("2. Data formats")
     n_fixed = 0
     for col in TEXT_COLS:
-        text = df_clean[col].str.strip().str.replace(r"\s+", " ", regex=True)       # extra spaces
+        as_text = df_clean[col].where(df_clean[col].isna(), df_clean[col].astype(str))   # numbers in a text column become text
+        text = as_text.str.strip().str.replace(r"\s+", " ", regex=True)               # extra spaces
         known = text.dropna()
         spelling = known.groupby(known.str.lower()).agg(lambda s: s.mode().iloc[0]) # most common spelling
         tidy = text.str.lower().map(spelling)                                       # "sunny" / "SUNNY" -> "Sunny"
@@ -93,6 +102,11 @@ def data_clean(df_load, outlier_action="report"):
         df_clean = df_clean.dropna(subset=[DATE_COL, TARGET]).reset_index(drop=True)
         if len(df_clean) < n_before:
             print(f"Dropped {n_before - len(df_clean):,} rows with a missing {DATE_COL} or {TARGET}.")
+        if df_clean.empty:
+            raise ValueError(f"No rows left after removing rows with a missing {DATE_COL} or {TARGET}.")
+        all_empty = [col for col in NUMERIC_COLS + TEXT_COLS + FLAG_COLS if df_clean[col].isna().all()]
+        if all_empty:
+            raise ValueError(f"These columns have no values at all, so they cannot be filled: {all_empty}")
         for col in NUMERIC_COLS:
             df_clean[col] = df_clean[col].fillna(df_clean[col].median())
         for col in TEXT_COLS + FLAG_COLS:
@@ -123,7 +137,8 @@ def data_clean(df_load, outlier_action="report"):
     print("5. Invalid values")
     checks = {f"{c} below 0": (df_clean[c] < 0, c) for c in NON_NEGATIVE_COLS if c not in POSITIVE_COLS}
     checks.update({f"{c} 0 or below": (df_clean[c] <= 0, c) for c in POSITIVE_COLS})
-    checks["Discount outside 0-100"] = (~df_clean["Discount_Percent"].between(0, 100), "Discount_Percent")
+    # A 100% discount makes the price 0, and Log_Effective_Price = log(price x (1 - discount/100)) would be -infinity
+    checks["Discount outside 0-99"] = ((df_clean["Discount_Percent"] < 0) | (df_clean["Discount_Percent"] >= 100), "Discount_Percent")
     for c in RATING_COLS:
         checks[f"{c} outside 1-5"] = (~df_clean[c].between(1, 5), c)
     n_found = 0

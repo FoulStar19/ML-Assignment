@@ -18,6 +18,18 @@ PROCESSED_DATA_FILE = os.path.join(PROCESSED_DATA_DIR, "retail_store_inventory_p
 MODEL_COMPARISON_DIR = os.path.join(ROOT_DIR, "model", "comparison")
 
 
+class PipelineError(Exception):
+    """A pipeline stage failed (the message says which one and why)."""
+
+
+def _stage(label, fn, *args, **kwargs):
+    """Run one stage; any error is reported with the name of the stage instead of a bare traceback."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        raise PipelineError(f"{label} failed: {type(e).__name__}: {e}") from e
+
+
 def run_pipeline(run_training=True, outlier_action="report"):
     # Create the output folder if it doesn't exist yet - just in case
     os.makedirs(PROCESSED_DATA_DIR, exist_ok=True)
@@ -25,41 +37,41 @@ def run_pipeline(run_training=True, outlier_action="report"):
     # ─────────────────────────────────────────────
     # 1. LOAD DATA
     # ─────────────────────────────────────────────
-    df_loaded = data_load(RAW_DATA_FILE)
+    df_loaded = _stage("Loading the raw data", data_load, RAW_DATA_FILE)
 
     # ─────────────────────────────────────────────
     # 2. DATA CLEANING
     # ─────────────────────────────────────────────
-    df_cleaned = data_clean(df_loaded, outlier_action=outlier_action)
+    df_cleaned = _stage("Data cleaning", data_clean, df_loaded, outlier_action=outlier_action)
 
     # ─────────────────────────────────────────────
     # 3. DATA TRANSFORMATION
     # ─────────────────────────────────────────────
-    df_transformed = data_transform(df_cleaned)
+    df_transformed = _stage("Data transformation", data_transform, df_cleaned)
 
     # ─────────────────────────────────────────────
     # 4. SAVE PROCESSED DATA
     # ─────────────────────────────────────────────
-    df_transformed.to_csv(PROCESSED_DATA_FILE, index=False)
+    _stage("Saving the processed data", df_transformed.to_csv, PROCESSED_DATA_FILE, index=False)
     print(f"Processed data saved to {PROCESSED_DATA_FILE}\n")
 
     # ─────────────────────────────────────────────
     # 5. PREPARE FOR MODELING (train/test split, encoding, scaling)
     # ─────────────────────────────────────────────
-    data_model(PROCESSED_DATA_FILE)
+    _stage("Train/test split and encoding", data_model, PROCESSED_DATA_FILE)
 
     # ─────────────────────────────────────────────
     # 6. TRAIN MODELS
     # ─────────────────────────────────────────────
     if run_training:
         from data_training import train_models
-        all_results = train_models()
+        all_results = _stage("Model training", train_models)
 
         # ─────────────────────────────────────────────
         # 7. COMPARE ALL MODELS
         # ─────────────────────────────────────────────
         from model.evaluation import compare_all_models
-        compare_all_models(all_results, output_dir=MODEL_COMPARISON_DIR)
+        _stage("Model comparison", compare_all_models, all_results, output_dir=MODEL_COMPARISON_DIR)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Load -> clean -> transform -> split/encode -> train the models")
@@ -68,4 +80,8 @@ if __name__ == "__main__":
     parser.add_argument("--outlier-action", choices=["report", "cap"], default="report",
                         help="report outliers only (default) or cap them in the input columns")
     args = parser.parse_args()
-    run_pipeline(run_training=not args.skip_training, outlier_action=args.outlier_action)
+    try:
+        run_pipeline(run_training=not args.skip_training, outlier_action=args.outlier_action)
+    except PipelineError as e:
+        print(f"\n[ERROR] {e}")
+        sys.exit(1)

@@ -6,12 +6,9 @@ import numpy as np
 import pandas as pd
 
 from .config import VARIANTS
+from model.evaluation import METRIC_ORDER as METRICS, LOWER_IS_BETTER, METRIC_FORMAT   # defined once, in the model code
 
-METRICS = ["MAE", "MSE", "RMSE", "R²", "MAPE", "WAPE", "MedAE", "Bias"]
-LOWER_IS_BETTER = {"MAE", "MSE", "RMSE", "MAPE", "WAPE", "MedAE"}     # R² is higher-is-better, Bias is best closest to 0
-METRIC_FORMAT = {"MAE": "{:,.3f}", "MSE": "{:,.2f}", "RMSE": "{:,.3f}", "R²": "{:.4f}", "MAPE": "{:.2f}%",
-                 "WAPE": "{:.2f}%", "MedAE": "{:,.3f}", "Bias": "{:+.3f}"}   # MAPE / WAPE are already in percent
-
+# R² is higher-is-better, Bias is best closest to 0; MAPE / WAPE are already in percent
 
 def read_results(spec):
     """The saved results dict of one variant ({train_metrics, test_metrics, best_params?}) or None if not saved yet."""
@@ -42,13 +39,17 @@ def load_scores(variants=VARIANTS):
             missing.append(v.name)
             continue
         test, train = r["test_metrics"], r.get("train_metrics", {})
+        cv, timing = r.get("cv", {}), r.get("timing", {})      # missing in results saved by an older version of the scripts
         absent = [m for m in METRICS if m not in test]
         if absent:                                  # results file written by an older version of the scripts
             missing.append(f"{v.name} (old results file, no {', '.join(absent)})")
             continue
         rows.append({"Model": v.family, "Version": v.version, "Variant": v.name,
                      **{m: float(test[m]) for m in METRICS},
-                     "Train R²": float(train.get("R²", np.nan)), "Train RMSE": float(train.get("RMSE", np.nan))})
+                     "Train R²": float(train.get("R²", np.nan)), "Train RMSE": float(train.get("RMSE", np.nan)),
+                     "CV RMSE": float(cv.get("cv_rmse_mean", np.nan)), "CV std": float(cv.get("cv_rmse_std", np.nan)),
+                     "Fit time (s)": float(timing.get("fit_seconds", np.nan)),
+                     "Predict (ms/1k rows)": float(timing.get("predict_ms_per_1000", np.nan))})
     if not rows:
         return pd.DataFrame(), missing
     df = pd.DataFrame(rows).sort_values("RMSE").reset_index(drop=True)
@@ -85,6 +86,18 @@ def tuning_effect(df):
         if len(d) and len(t):
             d0, t0 = float(d["RMSE"].iloc[0]), float(t["RMSE"].iloc[0])
             rows.append({"Model": family, "Default RMSE": d0, "Tuned RMSE": t0, "Change": (t0 - d0) / d0 * 100})
+    return pd.DataFrame(rows)
+
+
+def baseline_check(df, baseline_family="Linear Regression"):
+    """Every non-baseline model vs the baseline: test RMSE, change in % (negative = better) and whether it beats it."""
+    base = df[df["Model"] == baseline_family]
+    if base.empty:
+        return pd.DataFrame()
+    b = float(base["RMSE"].iloc[0])
+    rows = [{"Variant": r["Variant"], "Model": r["Model"], "Version": r["Version"], "RMSE": float(r["RMSE"]),
+             "Baseline RMSE": b, "Change": (float(r["RMSE"]) - b) / b * 100, "Beats baseline": bool(r["RMSE"] < b)}
+            for _, r in df[df["Model"] != baseline_family].iterrows()]
     return pd.DataFrame(rows)
 
 

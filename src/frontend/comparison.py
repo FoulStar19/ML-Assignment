@@ -1,4 +1,4 @@
-"""Model comparison tab: the 8 saved models (4 algorithms x default / tuned) with filters, charts and tuning parameters.
+"""Model comparison tab: the 9 saved models (4 algorithms x default / tuned + the Linear Regression baseline) with filters, charts and tuning parameters.
 
 Scores come from the *_results.json files written by the model scripts, so the table matches the pipeline output.
 Graphs use the saved model files, scored on the held-out test rows.
@@ -10,62 +10,43 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from . import charts, predictor, results
+from . import charts, predictor, recommender as rec, results
+from .charts import cards
 from .config import CV_FOLDS, DATE_COL, FEATURES, N_ITER, TEST_FILE, VARIANTS
+# The grids below are imported from the model scripts, so what is shown is exactly what was searched
+from model.random_forest.random_forest_model import PARAM_GRID_RF
+from model.xgboost.xgboost_model import PARAM_GRID_XGB
+from model.mlp.mlp_model import PARAM_GRID_MLP
+from model.svr.svr_model import PARAM_DIST_SVR
 
 # ─────────────────────────────────────────────
-# SEARCH SPACES (copy of the grids in the model scripts, used only for display: keep them in sync)
+# SEARCH SPACES (used only for display; all four are imported from the model scripts, so nothing to keep in sync)
 # ─────────────────────────────────────────────
-# Ridge = linear regression + L2 regularization; alpha is the strength (wide log-scale range)
-PARAM_GRID_LINEAR = {"alpha": [0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0]}
+# SVR: "regressor__" because the SVR sits inside TransformedTargetRegressor (see make_svr in svr_model.py).
+# C and epsilon are log-uniform distributions (not a fixed list), so they are shown as a text range.
+def _display_values(v):
+    if hasattr(v, "rvs"):                                   # a scipy distribution, e.g. loguniform(0.1, 100)
+        low, high = v.args[:2]
+        return [f"{low:g} to {high:g} (log-uniform)"]
+    return list(v)
 
-# Most of these limit how complex each tree can get (regularization): max_depth, min_samples_split, min_samples_leaf.
-# max_features and max_samples make the trees more different from each other, which is what makes a forest
-# better than a single tree.
-PARAM_GRID_RF = {
-    "n_estimators": [100, 200, 300],
-    "max_depth": [10, 20, 30, None],
-    "min_samples_split": [2, 5, 10],
-    "min_samples_leaf": [1, 3, 5, 10],
-    "max_features": [0.3, 0.5, 0.7, 1.0],
-    "max_samples": [0.5, 0.8, None],
-}
 
-# Regularization comes from: max_depth, min_child_weight, gamma (limit the tree), subsample and colsample_bytree
-# (each tree sees only part of the data), reg_alpha and reg_lambda (L1 / L2 penalty on the leaf values).
-# Units_Sold is a count, so count:poisson is tried next to the normal squared error objective.
-PARAM_GRID_XGB = {
-    "n_estimators": [100, 300, 500],
-    "max_depth": [3, 5, 7],
-    "learning_rate": [0.03, 0.05, 0.1],
-    "subsample": [0.7, 0.85, 1.0],
-    "colsample_bytree": [0.6, 0.8, 1.0],
-    "min_child_weight": [1, 5, 10],
-    "gamma": [0, 0.1, 0.5],
-    "reg_alpha": [0, 0.1, 1.0],
-    "reg_lambda": [1, 5, 10],
-    "objective": ["reg:squarederror", "count:poisson"],
-}
+PARAM_GRID_SVR = {k: _display_values(v) for k, v in PARAM_DIST_SVR.items()}
 
-# "regressor__" because the MLP sits inside TransformedTargetRegressor (see make_mlp in mlp_model.py).
-# alpha is the L2 regularization; early_stopping (set on the estimator) is another form of regularization.
-PARAM_GRID_MLP = {
-    "regressor__hidden_layer_sizes": [(64,), (128,), (64, 32), (128, 64, 32)],
-    "regressor__activation": ["relu", "tanh"],
-    "regressor__alpha": [0.0001, 0.001, 0.01],
-    "regressor__learning_rate_init": [0.001, 0.01],
-}
+# Random Forest: PARAM_GRID_RF is imported from random_forest_model.py (see the imports above).
+
+# XGBoost and MLP: PARAM_GRID_XGB / PARAM_GRID_MLP are imported from their model scripts (see the imports above).
 
 # ─────────────────────────────────────────────
 # DESCRIPTIONS USED BY THE DASHBOARD
 # ─────────────────────────────────────────────
 # Keys are the dashboard model names (same as config.MODELS)
 TUNING = {
-    "Linear Regression": {
-        "search": "GridSearchCV", "grid": PARAM_GRID_LINEAR,
-        "default_estimator": "LinearRegression (ordinary least squares, no regularization)",
-        "tuned_estimator": "Ridge (linear regression + L2 penalty)",
-        "fixed": [],
+    "SVR": {
+        "search": "RandomizedSearchCV", "grid": PARAM_GRID_SVR, "continuous": True,   # C / epsilon are continuous ranges
+        "default_estimator": "SVR in a TransformedTargetRegressor (RBF kernel, C = 1, epsilon = 0.1, gamma = scale)",
+        "tuned_estimator": "SVR in a TransformedTargetRegressor (RBF kernel)",
+        "fixed": ["kernel = rbf", "cache_size = 1000", "target Units_Sold scaled with StandardScaler"],
     },
     "Random Forest": {
         "search": "RandomizedSearchCV", "grid": PARAM_GRID_RF,
@@ -90,9 +71,9 @@ TUNING = {
 
 # Library defaults of the tuned parameters (what the "Default" model uses)
 DEFAULT_VALUES = {
-    "Linear Regression": {"alpha": "none (no penalty)"},
+    "SVR": {"C": 1.0, "epsilon": 0.1, "gamma": "scale"},
     "Random Forest": {"n_estimators": 100, "max_depth": None, "min_samples_split": 2, "min_samples_leaf": 1,
-                      "max_features": 1.0, "max_samples": None},
+                      "max_features": 1.0},
     "XGBoost": {"n_estimators": 100, "max_depth": 6, "learning_rate": 0.3, "subsample": 1.0,
                 "colsample_bytree": 1.0, "min_child_weight": 1, "gamma": 0, "reg_alpha": 0, "reg_lambda": 1,
                 "objective": "reg:squarederror"},
@@ -101,12 +82,14 @@ DEFAULT_VALUES = {
 
 PARAM_NOTES = {
     "alpha": "L2 regularization strength (higher = simpler, smoother model)",
+    "C": "Penalty for errors outside the epsilon tube (small = smoother, more regularised)",
+    "epsilon": "Width of the tube in which errors are ignored (on the scaled Units_Sold)",
+    "gamma": "Reach of one training point in the RBF kernel (large = wiggly, can overfit)",
     "n_estimators": "Number of trees / boosting rounds",
     "max_depth": "Maximum depth of each tree (limits complexity)",
     "min_samples_split": "Minimum samples needed to split a node",
     "min_samples_leaf": "Minimum samples that must remain in a leaf",
     "max_features": "Share of features each split may look at",
-    "max_samples": "Share of rows each tree is trained on (None = all)",
     "learning_rate": "Step size of every boosting round (smaller = slower, steadier)",
     "subsample": "Share of rows used to grow each tree",
     "colsample_bytree": "Share of features used to grow each tree",
@@ -126,16 +109,12 @@ def n_combinations(grid):
     return prod(len(v) for v in grid.values())
 
 
-def n_combinations(grid):
-    return prod(len(v) for v in grid.values())
-
-
 try:                                   # newer Streamlit uses width="stretch"; older versions use use_container_width
     STRETCH = {"width": "stretch"} if "width" in inspect.signature(st.altair_chart).parameters else {"use_container_width": True}
 except Exception:
     STRETCH = {"use_container_width": True}
 
-TABLE_COLS = ["Rank", "Model", "Version"] + results.METRICS + ["Train R²", "R² gap"]
+TABLE_COLS = ["Rank", "Model", "Version"] + results.METRICS + ["Train R²", "R² gap", "CV RMSE", "CV std", "Fit time (s)", "Predict (ms/1k rows)"]
 METRIC_TITLES = {"MAE": "MAE (units)", "MSE": "MSE (units²)", "RMSE": "RMSE (units)", "R²": "R²", "MAPE": "MAPE (%)",
                  "WAPE": "WAPE (%)", "MedAE": "MedAE (units)", "Bias": "Bias (units, + = over-predicts)"}
 METRIC_HELP = {"MAE": "average size of the error", "MSE": "average squared error", "RMSE": "like MAE but punishes big misses",
@@ -154,7 +133,9 @@ def show_image(path, caption=None):
 # ─────────────────────────────────────────────
 # Entry point
 # ─────────────────────────────────────────────
-def comparison_tab(meta, X, y):
+def comparison_tab(meta, X, y, rules=None):
+    """`rules` = the inventory rules of the sidebar (used by the recommendation backtest); defaults if not given."""
+    rules = rules or rec.Rules()
     scores, missing = results.load_scores()
     if scores.empty:
         st.info("No saved model results found yet. Train the models first:")
@@ -170,7 +151,7 @@ def comparison_tab(meta, X, y):
 
     _scores_section(scores)
     st.divider()
-    _detail_section(scores, meta, X, y)
+    _detail_section(scores, meta, X, y, rules)
 
 
 # ─────────────────────────────────────────────
@@ -179,9 +160,10 @@ def comparison_tab(meta, X, y):
 def _styled(df):
     """Format the numbers and highlight the best value of every metric column (green)."""
     fmt = dict(results.METRIC_FORMAT)
-    fmt.update({"Train R²": "{:.4f}", "R² gap": "{:+.4f}"})
+    fmt.update({"Train R²": "{:.4f}", "R² gap": "{:+.4f}", "CV RMSE": "{:.3f}", "CV std": "{:.3f}",
+                "Fit time (s)": "{:,.2f}", "Predict (ms/1k rows)": "{:,.2f}"})
     try:
-        sty = df.style.format(fmt)
+        sty = df.style.format(fmt, na_rep="–")
         for m in results.METRICS:
             best = results.best_in_column(df, m)
             sty = sty.apply(lambda col, b=best: ["background-color: rgba(44,160,44,0.30); font-weight: 600" if i == b else ""
@@ -203,7 +185,7 @@ def _scores_section(scores):
 
     view = scores.copy()
     if version in ("Default", "Tuned"):
-        view = view[view["Version"] == version]
+        view = view[view["Version"].isin([version, "Baseline"])]      # the baseline always stays in the table
     if chosen:
         view = view[view["Model"].isin(chosen)]
     view = view.reset_index(drop=True)
@@ -212,8 +194,6 @@ def _scores_section(scores):
         return
 
     st.dataframe(_styled(view[TABLE_COLS]), hide_index=True, **STRETCH, height=min(35 * (len(view) + 1) + 3, 400))
-    st.caption("Green = best value in each column among the rows shown. Train R² and the R² gap (train - test) help spot overfitting. "
-               "Linear Regression (Tuned) is a Ridge regression.")
     st.download_button("Download this table (CSV)", view[TABLE_COLS].to_csv(index=False), "model_scores.csv", "text/csv")
 
     # Charts follow the filters above
@@ -227,7 +207,7 @@ def _scores_section(scores):
     with left:
         st.markdown(f"**{metric} by model**")
         st.altair_chart(charts.metric_compare(view, metric, METRIC_TITLES[metric], mode=mode, fmt=fmt, height=h), **STRETCH)
-        st.caption("Green outline = best. Grey = default settings, blue = tuned.")
+        st.caption("Green outline = best. Grey = default settings, blue = tuned, orange = Linear Regression baseline.")
     with right:
         st.markdown("**Overfitting check: train vs test R²**")
         st.altair_chart(charts.train_vs_test_r2(view, height=h), **STRETCH)
@@ -246,6 +226,16 @@ def _scores_section(scores):
         st.markdown("**Scorecard: rank on every metric**")
         st.altair_chart(charts.rank_heatmap(results.rank_table(view), list(view["Variant"]), results.METRICS, height=h), **STRETCH)
         st.caption("1 = best among the models shown (green).")
+
+    st.markdown("**Beating the baseline? (test RMSE vs Linear Regression)**")
+    check = results.baseline_check(scores)
+    if chosen:
+        check = check[check["Model"].isin(chosen)]
+    if check.empty:
+        st.caption("Needs the Linear Regression baseline results.")
+    else:
+        st.altair_chart(charts.baseline_change(check, height=charts._chart_height(len(check))), **STRETCH)
+        st.caption("Negative (green) = lower error than the baseline. Red = no better than plain Linear Regression.")
 
 
 # ─────────────────────────────────────────────
@@ -275,7 +265,7 @@ def _importance(name, model_mtime, data_stamp, _X, _y):
     return _grouped_importance(predictor.get_variant(spec), _X, _y)
 
 
-def _detail_section(scores, meta, X, y):
+def _detail_section(scores, meta, X, y, rules):
     st.subheader("Model details")
     st.caption("Starts on the best model. Pick another model or version to see its graphs and tuning parameters.")
 
@@ -309,8 +299,8 @@ def _detail_section(scores, meta, X, y):
     actual = y.to_numpy(float)
     sample = np.random.default_rng(0).choice(len(actual), min(3000, len(actual)), replace=False)
 
-    t1, t2, t3, t4, t5 = st.tabs(["📈 Predictions", "🧭 Over time & segments", "🧠 Feature importance",
-                                  "⚙️ Tuning parameters", "📉 Training curves"])
+    t1, t2, t3, t4, t5, t6 = st.tabs(["📈 Predictions", "🧭 Over time & segments", "🧠 Feature importance",
+                                      "⚙️ Tuning parameters", "📉 Training curves", "🎯 Recommendation accuracy"])
     with t1:
         _predictions_tab(actual, pred, sample)
     with t2:
@@ -325,16 +315,69 @@ def _detail_section(scores, meta, X, y):
         _tuning_tab(family, spec, scores)
     with t5:
         _curves_tab(family)
+    with t6:
+        _recommendation_tab(spec, meta, actual, pred, rules, X, stamp, [v for v in variants])
+
+
+def _recommendation_tab(spec, meta, actual, pred, rules, X, stamp, variants):
+    """Backtest of the stock recommendations: status from the forecast vs the status the actual sales would have given."""
+    inventory = meta["Inventory_Level"].to_numpy(float)
+    ev = rec.evaluate_recommendations(actual, pred, inventory, rules)
+    pc, units = ev["per_class"], ev["units"]
+    under = pc.loc[rec.UNDER]
+    st.markdown(f"**How good are the stock recommendations of {spec.name}?**")
+    st.caption("Every test record gets a status twice, with the same stock and the same rules (see the sidebar): once from the "
+               "predicted demand (what the dashboard recommends) and once from the units that really sold (the right answer, "
+               "known only afterwards). Real sales of a single day are noisy, so even a good forecast cannot match every record.")
+
+    def pct(v):
+        return "n/a" if v != v else f"{v:.1f}%"
+    cards([("Status accuracy", f"{ev['accuracy']:.1%}",
+            f"always saying '{ev['majority_label']}' would score {ev['majority_baseline']:.1%}"),
+           ("Understocking found (recall)", pct(under["Recall"]),
+            f"of {int(under['Right records']):,} records that really were understocked"),
+           ("Understocking alerts correct (precision)", pct(under["Precision"]),
+            f"of {int(under['Recommended records']):,} understocking alerts"),
+           ("Units to replenish", f"{units['recommended_where_needed']:,}",
+            f"{units['needed']:,} were needed; {units['recommended_where_not_needed']:,} more were advised where none was needed")])
+
+    a, b = st.columns([1, 1.3])
+    with a:
+        st.markdown("**Recommended vs right status**")
+        st.altair_chart(charts.confusion_matrix(ev["confusion"]), **STRETCH)
+        st.caption("Rows: right status. Columns: what the forecast recommended. The diagonal is correct.")
+    with b:
+        st.markdown("**By status**")
+        st.dataframe(pc.reset_index(), hide_index=True, **STRETCH, column_config={
+            "Precision": st.column_config.NumberColumn("Precision (%)", format="%.1f"),
+            "Recall": st.column_config.NumberColumn("Recall (%)", format="%.1f"),
+            "F1": st.column_config.NumberColumn("F1 (%)", format="%.1f")})
+        st.caption("Precision: how many of the advice given for a status was right. Recall: how many of the records that "
+                   "really had that status were found. Missing an understocked item (low recall) is the costly mistake.")
+
+    if st.checkbox("Compare the recommendation accuracy of every model (scores all models on the test period)"):
+        rows = []
+        for v in variants:
+            e = rec.evaluate_recommendations(actual, predictor.predict_variant(v, X, stamp), inventory, rules)
+            u = e["per_class"].loc[rec.UNDER]
+            rows.append({"Model": v.name, "Status accuracy (%)": e["accuracy"] * 100,
+                         "Understocking recall (%)": u["Recall"], "Understocking precision (%)": u["Precision"]})
+        table = pd.DataFrame(rows).sort_values("Status accuracy (%)", ascending=False)
+        st.dataframe(table, hide_index=True, **STRETCH, column_config={
+            c: st.column_config.NumberColumn(format="%.1f") for c in table.columns if c != "Model"})
 
 
 def _summary_cards(row, default_row):
     items = [("RMSE", "{:.3f}", True), ("MAE", "{:.3f}", True), ("R²", "{:.4f}", False), ("WAPE", "{:.2f}%", True), ("Bias", "{:+.3f}", None)]
-    for col, (m, f, lower) in zip(st.columns(len(items)), items):
+    out = []
+    for m, f, lower in items:
         if default_row is None or lower is None:
-            col.metric(m, f.format(row[m]))
-        else:
+            out.append((m, f.format(row[m]), ""))
+        else:                                   # green = better than the default version, red = worse
             delta = row[m] - default_row[m]
-            col.metric(m, f.format(row[m]), f"{delta:+.4f}".rstrip("0").rstrip(".") + " vs default", delta_color="inverse" if lower else "normal")
+            tone = "" if delta == 0 else "good" if (delta < 0) == lower else "bad"
+            out.append((m, f.format(row[m]), f"{delta:+.4f}".rstrip("0").rstrip(".") + " vs default", tone))
+    cards(out, cols=len(items))                 # cards wrap long text; st.metric would cut it with "..."
     st.caption("Test-set scores." + (" Arrows compare with the default version of this model." if default_row is not None else ""))
 
 
@@ -397,11 +440,16 @@ def _segments_tab(meta, X, actual, pred):
 # Tuning parameters
 # ─────────────────────────────────────────────
 def _tuning_tab(family, spec, scores):
+    if family == "Linear Regression":
+        st.info("Linear Regression is the baseline: one plain model with no hyperparameters, so nothing was tuned. "
+                "The other models are compared against it.")
+        return
     info = TUNING[family]
     grid = info["grid"]
-    combos = n_combinations(grid)
+    continuous = info.get("continuous", False)          # some parameters are ranges, so the space is unlimited
+    combos = None if continuous else n_combinations(grid)
     randomized = info["search"] == "RandomizedSearchCV"
-    tried = min(N_ITER, combos) if randomized else combos
+    tried = N_ITER if continuous else (min(N_ITER, combos) if randomized else combos)
     tuned_spec = next(v for v in VARIANTS if v.family == family and v.version == "Tuned")
     chosen = results.best_params(tuned_spec)
 
@@ -413,7 +461,7 @@ def _tuning_tab(family, spec, scores):
         f'<div style="font-size:1.6rem;line-height:1.5;word-break:break-word">{info["search"]}</div></div>',
         unsafe_allow_html=True)
     c[1].metric("Combinations tried", f"{tried:,}")
-    c[2].metric("Possible combinations", f"{combos:,}")
+    c[2].metric("Possible combinations", "unlimited" if continuous else f"{combos:,}")
     c[3].metric("Cross-validation", f"{CV_FOLDS} folds")
     st.caption(("Random sample of the parameter space" if randomized else "Every combination was tried")
                + f" · {CV_FOLDS}-fold time-ordered cross-validation (each fold trains on the past and validates on the next block of dates)"
@@ -459,7 +507,7 @@ def _tuning_tab(family, spec, scores):
 # Training curves saved by the model scripts (PNG files, tuned models only)
 # ─────────────────────────────────────────────
 def _curves_tab(family):
-    tuned = next(v for v in VARIANTS if v.family == family and v.version == "Tuned")
+    tuned = next(v for v in VARIANTS if v.family == family and v.version in ("Tuned", "Baseline"))
     folder = tuned.model_file.parent
     found = [("Learning curve (R² vs training size)", folder / f"{tuned.plot_prefix}_learning_curve.png")]
     found += [(f"Validation curve: {p.stem.split('validation_curve_')[-1]}", p)

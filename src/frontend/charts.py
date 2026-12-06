@@ -39,7 +39,7 @@ def status_by_category(df):
 
 
 def status_share(df, field):
-    """Share of Understocking / Overstocking / Sufficient records for every value of `field` (Store_ID, category...)."""
+    """Share of Understocking / Overstocking / Sufficient records for every value of field (Store_ID, category...)."""
     n = df[field].nunique()
     return (alt.Chart(df).mark_bar()
             .encode(y=alt.Y(f"{field}:N", title=None, axis=alt.Axis(labelLimit=200)),
@@ -274,7 +274,7 @@ def calibration(df):
 def daily_trend(df):
     """Average actual vs predicted units per day over the test period (long table: Date, Series, Units)."""
     return (alt.Chart(df).mark_line()
-            .encode(x=alt.X("Date:T", title=None),
+            .encode(x=alt.X("Date:T", title=None, axis=alt.Axis(format="%b %Y", tickCount="month", labelAngle=-45)),   # "Nov 2025", not a bare "2026" at January
                     y=alt.Y("Units:Q", title="Average units sold per record", scale=alt.Scale(zero=False)),
                     color=alt.Color("Series:N", scale=SERIES_SCALE, legend=alt.Legend(orient="bottom", title=None)),
                     tooltip=[alt.Tooltip("Date:T", format="%d %b %Y"), "Series", alt.Tooltip("Units:Q", format=".1f")])

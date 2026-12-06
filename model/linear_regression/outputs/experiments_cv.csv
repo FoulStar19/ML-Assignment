@@ -1,6 +1,0 @@
-variant,cv_RMSE,cv_RMSE_std,cv_MAE,cv_R2
-V0 OLS baseline,11.2071,0.535,8.5235,0.483
-V1 + log target,11.2806,0.6668,8.4708,0.4761
-V2 + interactions,11.0647,0.5092,8.4519,0.4959
-V3 + log + interactions,11.2051,0.5422,8.4546,0.483
-V4 Ridge (a=10),11.2278,0.5668,8.4591,0.481

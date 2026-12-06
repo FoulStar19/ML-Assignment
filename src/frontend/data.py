@@ -17,7 +17,7 @@ def load_processed():
 
 
 @st.cache_data(show_spinner="Loading test period...")
-def load_test(_mtime):
+def load_test(mtime):          # no leading underscore: Streamlit only hashes arguments without one, so a new file time reloads the data
     """The held-out test rows: readable details (meta), encoded model inputs (X) and the actual Units_Sold (y)."""
     test = pd.read_csv(TEST_FILE, parse_dates=[DATE_COL])
     labels = (load_processed()[["Transaction_ID", "Product_Category", "Product_Subcategory", "Store_Type"]]
@@ -67,3 +67,34 @@ def latest_inventory(store, product, category, subcategory):
         return None
     last = sel.sort_values(DATE_COL).iloc[-1]
     return int(last["Inventory_Level"]), last[DATE_COL].date()
+
+@st.cache_data
+def valid_combos():
+    """Every Store / Category / Subcategory / Product combination that exists in the data (one row each)."""
+    df = load_processed()
+    return df[["Store_ID", "Product_Category", "Product_Subcategory", "Product_ID"]].drop_duplicates()
+
+
+def categories_in_store(store):
+    c = valid_combos()
+    return sorted(c.loc[c["Store_ID"] == store, "Product_Category"].unique())
+
+
+def subcategories_in_store(store, category):
+    c = valid_combos()
+    return sorted(c.loc[(c["Store_ID"] == store) & (c["Product_Category"] == category), "Product_Subcategory"].unique())
+
+
+def products_in_store(store, category, subcategory):
+    """Products that were recorded in this store under this category and subcategory."""
+    c = valid_combos()
+    sel = c[(c["Store_ID"] == store) & (c["Product_Category"] == category) & (c["Product_Subcategory"] == subcategory)]
+    return sorted(sel["Product_ID"].unique())
+
+
+def latest_store_type(store, product, category, subcategory):
+    """Store type of the most recent record for this combination (None if there is none)."""
+    df = load_processed()
+    sel = df[(df["Store_ID"] == store) & (df["Product_ID"] == product)
+             & (df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
+    return None if sel.empty else sel.sort_values(DATE_COL).iloc[-1]["Store_Type"]

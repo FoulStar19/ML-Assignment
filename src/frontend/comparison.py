@@ -33,10 +33,6 @@ def _display_values(v):
 
 PARAM_GRID_SVR = {k: _display_values(v) for k, v in PARAM_DIST_SVR.items()}
 
-# Random Forest: PARAM_GRID_RF is imported from random_forest_model.py (see the imports above).
-
-# XGBoost and MLP: PARAM_GRID_XGB / PARAM_GRID_MLP are imported from their model scripts (see the imports above).
-
 # ─────────────────────────────────────────────
 # DESCRIPTIONS USED BY THE DASHBOARD
 # ─────────────────────────────────────────────
@@ -122,6 +118,8 @@ METRIC_HELP = {"MAE": "average size of the error", "MSE": "average squared error
                "WAPE": "total error as % of total sales", "MedAE": "the typical (median) error",
                "Bias": "average over / under-prediction (0 is best)"}
 
+EXTRA_BEST = {"R² gap": "closest to 0", "CV RMSE": "lowest", "CV std": "lowest",
+              "Fit time (s)": "lowest", "Predict (ms/1k rows)": "lowest"}
 
 def show_image(path, caption=None):
     try:
@@ -157,17 +155,24 @@ def comparison_tab(meta, X, y, rules=None):
 # ─────────────────────────────────────────────
 # Part 1: score table + comparison charts
 # ─────────────────────────────────────────────
+
 def _styled(df):
-    """Format the numbers and highlight the best value of every metric column (green)."""
+    """Format the numbers and highlight the best value of every column that has a clear "best" (green)."""
     fmt = dict(results.METRIC_FORMAT)
     fmt.update({"Train R²": "{:.4f}", "R² gap": "{:+.4f}", "CV RMSE": "{:.3f}", "CV std": "{:.3f}",
                 "Fit time (s)": "{:,.2f}", "Predict (ms/1k rows)": "{:,.2f}"})
     try:
         sty = df.style.format(fmt, na_rep="–")
-        for m in results.METRICS:
-            best = results.best_in_column(df, m)
-            sty = sty.apply(lambda col, b=best: ["background-color: rgba(44,160,44,0.30); font-weight: 600" if i == b else ""
-                                                 for i in col.index], subset=[m])
+        best_rows = {m: results.best_in_column(df, m) for m in results.METRICS}
+        for col, how in EXTRA_BEST.items():
+            if col not in df.columns:
+                continue
+            s = df[col].abs() if how == "closest to 0" else df[col]
+            if s.notna().any():                       # a column that is empty for the rows shown gets no highlight
+                best_rows[col] = s.idxmin()
+        for col, best in best_rows.items():
+            sty = sty.apply(lambda c, b=best: ["background-color: rgba(44,160,44,0.30); font-weight: 600" if i == b else ""
+                                               for i in c.index], subset=[col])
         return sty
     except Exception:                  # no Styler available: plain table
         return df

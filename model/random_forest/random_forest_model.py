@@ -7,19 +7,12 @@ from sklearn.ensemble import RandomForestRegressor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from src.backend.data_modeling import load_model_data, SEED, CV, N_ITER
 from model.evaluation import (
-    cv_summary, predict_speed,
+    cv_summary, cv_evaluate, predict_speed,
     evaluate_model, compare_model_results, save_results, save_model, generate_model_plots
 )
 
-# Models, results and plots are saved in an "outputs" folder inside this model's folder.
-# Each model is saved once; the dashboard (src/frontend/config.py) loads the tuned file from here.
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
-# Hyperparameters to search. Defined once here: the dashboard (comparison.py) imports this same dict,
-# so the search space it displays can never drift from what was actually tuned.
-# Most of them limit how complex each tree can get (regularization): max_depth, min_samples_split,
-# min_samples_leaf. max_features makes the trees more different from each other, which is what
-# makes a forest better than a single tree.
 PARAM_GRID_RF = {
     "n_estimators": [100, 200, 300, 400],
     "max_depth": [8, 10, 12, 15],
@@ -34,7 +27,6 @@ PARAM_GRID_RF = {
 def train_random_forest_base():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
 
-    # Train a base Random Forest model
     rf_model = RandomForestRegressor(random_state=SEED, n_jobs=-1)
     t0 = time.perf_counter()
     rf_model.fit(X_train, y_train)
@@ -48,6 +40,7 @@ def train_random_forest_base():
         "random_forest": {
             "train_metrics": evaluate_model(y_train, train_pred_rf),
             "test_metrics": evaluate_model(y_test, test_pred_rf),
+            "cv": cv_evaluate(rf_model, X_train, y_train, CV),   # same folds as the tuned search, so the CV RMSE is comparable
             "timing": {"fit_seconds": fit_seconds, "predict_ms_per_1000": predict_speed(rf_model, X_test)}
         }
     }

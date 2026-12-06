@@ -5,14 +5,12 @@ import time
 import numpy as np
 from sklearn.linear_model import LinearRegression
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from src.backend.data_modeling import load_model_data
+from src.backend.data_modeling import load_model_data, CV
 from model.evaluation import (
-    evaluate_model, predict_speed, print_single_model_results, save_results, save_model, generate_model_plots
+    evaluate_model, cv_evaluate, predict_speed, print_single_model_results, save_results, save_model, generate_model_plots
 )
 
-# Models, results and plots are saved in an "outputs" folder inside this model's folder
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
-# Each model is saved once; the dashboard (src/frontend/config.py) loads it from here
 
 # ─────────────────────────────────────────────
 # BASELINE MODEL
@@ -20,7 +18,6 @@ OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 def train_linear_regression():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
 
-    # Ordinary least squares on the already scaled / one-hot encoded inputs
     lr_model = LinearRegression()
     t0 = time.perf_counter()
     lr_model.fit(X_train, y_train)
@@ -34,6 +31,7 @@ def train_linear_regression():
         "linear_regression": {
             "train_metrics": evaluate_model(y_train, train_pred_lr),
             "test_metrics": evaluate_model(y_test, test_pred_lr),
+            "cv": cv_evaluate(lr_model, X_train, y_train, CV),
             "timing": {"fit_seconds": fit_seconds, "predict_ms_per_1000": predict_speed(lr_model, X_test)}
         }
     }
@@ -54,7 +52,7 @@ def main():
     generate_model_plots(
         lr_model, "linear_regression_baseline", X_train, y_train, X_test, y_test, OUTPUT_DIR,
         feature_names=feature_names,
-        importances=np.abs(lr_model.coef_),     # size of each coefficient (the inputs are on a similar scale)
+        importances=np.abs(lr_model.coef_), # size of each coefficient (the inputs are on a similar scale)
         meta_test=meta_test,
     )
 

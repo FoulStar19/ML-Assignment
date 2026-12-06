@@ -14,14 +14,8 @@ from model.evaluation import (
     generate_model_plots
 )
 
-# Models, results and plots are saved in an "outputs" folder inside this model's folder.
-# Each model is saved once; the dashboard (src/frontend/config.py) loads the tuned file from here.
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
-# Hyperparameters to search ("regressor__" because the MLP sits inside make_mlp). Defined once here:
-# the dashboard (comparison.py) imports this same dict, so the search space it displays can never
-# drift from what was actually tuned.
-# alpha is the L2 regularization; early_stopping (set on the estimator) is another form of regularization.
 PARAM_GRID_MLP = {
     "regressor__hidden_layer_sizes": [(64,), (128,), (64, 32), (128, 64, 32)],
     "regressor__activation": ["relu", "tanh"],
@@ -30,8 +24,6 @@ PARAM_GRID_MLP = {
 }
 
 def make_mlp(**params):
-    # The inputs are already scaled, so the target (Units_Sold) is scaled too: neural networks
-    # train much better when y is on a small scale. Predictions are converted back automatically.
     return TransformedTargetRegressor(regressor=MLPRegressor(**params), transformer=StandardScaler())
 
 # ─────────────────────────────────────────────
@@ -66,8 +58,6 @@ def train_mlp_base():
 def train_mlp_tuned():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
 
-    # Tune MLP Regressor: N_ITER random combinations, validated with time-ordered CV
-    # early_stopping holds out 10% of each training fold to stop when validation score stops improving
     mlp_model = make_mlp(
         max_iter=500,
         early_stopping=True,

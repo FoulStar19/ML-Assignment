@@ -148,3 +148,20 @@ def _seasonal_profile(stamp):
             "marketing_by_day": _by_calendar_day(df, "Marketing_Spend", 7),
             "footfall_by_month": df.groupby(month)["Customer_Footfall"].mean().to_dict(),
             "marketing_by_month": df.groupby(month)["Marketing_Spend"].mean().to_dict()}
+
+
+
+def actual_daily_average(category, subcategory, start, n_days, window=28):
+    """Real average Units_Sold per day for one category / subcategory (all stores), as a `window`-day moving average, for the
+    n_days from `start`. A single store-product has about one record in the whole dataset, so a real daily line exists only for the
+    subcategory as a whole. Days outside the dataset (or with no record nearby) are NaN. None if the subcategory has no records."""
+    df = load_processed()
+    sel = df[(df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
+    if sel.empty:
+        return None
+    start = pd.Timestamp(start)
+    days = pd.date_range(start - pd.Timedelta(days=window), periods=n_days + 2 * window)
+    g = sel.groupby(DATE_COL)[TARGET].agg(["sum", "count"]).reindex(days, fill_value=0)
+    roll = g.rolling(window, center=True, min_periods=1).sum()
+    avg = (roll["sum"] / roll["count"].replace(0, np.nan)).reindex(pd.date_range(start, periods=n_days))
+    return avg.where((avg.index >= df[DATE_COL].min()) & (avg.index <= df[DATE_COL].max()))

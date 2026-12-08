@@ -115,8 +115,19 @@ def _level_for(profile, kind):
     return (lambda day: by_day[pd.Timestamp(day).strftime("%m-%d")]) if by_day else (lambda day: by_month[pd.Timestamp(day).month])
 
 
-def forecast_daily(values, start, n_days, model, profile) -> np.ndarray:
-    
+def _planned_discount(day, promos):
+    """Discount % of the planned promotion window that covers `day` (the highest one if windows overlap), or None."""
+    hits = [int(p["discount"]) for p in (promos or []) if p["start"] <= day <= p["end"]]
+    return max(hits) if hits else None
+
+
+def forecast_daily(values, start, n_days, model, profile, promos=None) -> np.ndarray:
+    """Expected units for each of `n_days` days from `start`.
+
+    `promos` = optional planned promotion windows, a list of {"start": Timestamp, "end": Timestamp, "discount": int} (both ends
+    included). On a day inside a window the discount is the window's, and a promotion is running (the same rule as the rest of
+    the dashboard: a discount means a promotion; the Promotion toggle keeps it on at 0%). Outside the windows the scenario's own
+    discount and promotion apply, as before."""
     start = pd.Timestamp(start)
     days = [start + pd.Timedelta(days=d) for d in range(n_days)]
     ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing")      # typical footfall / marketing of each calendar day
@@ -126,22 +137,11 @@ def forecast_daily(values, start, n_days, model, profile) -> np.ndarray:
             v = {**values, "month": day.month, "holiday": holiday,
                  "footfall": values["footfall"] * ff(day) / ff(start),
                  "marketing": values["marketing"] * mk(day) / mk(start)}
+            planned = _planned_discount(day, promos)
+            if planned is not None:
+                v["discount"] = planned
+                v["promotion"] = planned > 0 or bool(values.get("promo_toggle", False))
             rows.append(build_inputs(**v))
     pred = model.predict(encode(pd.concat(rows, ignore_index=True))).reshape(n_days, 2)
     p = np.array([profile["holiday_prob"][day.strftime("%m-%d")] for day in days])
     return (1 - p) * pred[:, 0] + p * pred[:, 1]
-
-
-def future_style_predictions(model, raw: pd.DataFrame, profile) -> np.ndarray:
-    """Predict held-out rows the way forecast_daily sees a future day: footfall and marketing spend are the typical value for
-    the month and the holiday flag is a probability mix, because none of them is known in advance.
-    `raw` = processed rows (FEATURES plus Date). Their error shows how far off a real future forecast is."""
-    df = raw[FEATURES].copy()
-    dates = pd.to_datetime(raw["Date"])
-    ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing")
-    df["Customer_Footfall"] = [ff(day) for day in dates]
-    df["Marketing_Spend"] = [mk(day) for day in dates]
-    p = dates.dt.strftime("%m-%d").map(profile["holiday_prob"]).to_numpy(dtype=float)
-    no_holiday = model.predict(encode(df.assign(Holiday=0)))
-    holiday = model.predict(encode(df.assign(Holiday=1)))
-    return (1 - p) * no_holiday + p * holiday

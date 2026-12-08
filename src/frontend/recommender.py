@@ -1,4 +1,5 @@
 """Rule-based inventory recommender: predicted demand vs. stock on hand. Pure functions, no Streamlit."""
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -108,7 +109,7 @@ def suggest_promotion(base_pred, inventory, current_discount, discount_levels, p
 # ─────────────────────────────────────────────
 @dataclass
 class ReplenishPlan:
-    days_to_limit: float      # days until stock falls to `understock_days` of cover (at the predicted daily units)
+    days_to_limit: float      # days until stock falls to `understock_days` of cover (at the forecast daily units)
     order_day: int            # place the order this many days from the scenario date (0 = today)
     arrival_day: int          # order_day + lead time
     order_now: bool           # the lead time is longer than the time left, so the order is already due
@@ -117,31 +118,11 @@ class ReplenishPlan:
     order_qty: int            # units to order to restore `target_days` of cover on arrival
     limit_units: float        # stock level that equals `understock_days` of cover
     projection: pd.DataFrame  # Day, Stock: expected stock day by day, including the delivery
-
-
-def plan_replenishment(pred, inventory, rules: Rules, lead_time_days) -> ReplenishPlan:
-    """When to place the next order so it arrives as stock reaches the understocking limit.
-
-    Assumes demand stays at `pred` units per day. Order date = (days until cover hits `understock_days`) - lead time;
-    quantity = enough to bring the stock on arrival back up to `target_days` of cover.
-    """
-    p, inv, lead = max(float(pred), 0.5), float(inventory), int(lead_time_days)   # 0.5 floor as in assess()
-    days_to_limit = inv / p - rules.understock_days
-    days_to_order = days_to_limit - lead
-    order_now = days_to_order <= 0
-    order_day = 0 if order_now else int(np.floor(days_to_order))
-    arrival_day = order_day + lead
-    stock_at_arrival = max(inv - p * arrival_day, 0.0)
-    order_qty = int(np.ceil(max(p * rules.target_days - stock_at_arrival, 0)))
-    t = np.arange(int(max(arrival_day + 10, 14)) + 1)
-    stock = np.where(t < arrival_day, inv - p * t, stock_at_arrival + order_qty - p * (t - arrival_day))
-    projection = pd.DataFrame({"Day": t, "Stock": np.round(np.maximum(stock, 0), 1)})
-    return ReplenishPlan(round(days_to_limit, 1), order_day, arrival_day, order_now, inv - p * arrival_day < 0,
-                         int(round(stock_at_arrival)), order_qty, p * rules.understock_days, projection)
+    expected_before_delivery: float = 0.0   # stock the forecast leaves just BEFORE the delivery is added (negative = runs out first)
 
 
 def plan_replenishment_daily(daily_pred, inventory, rules: Rules, lead_time_days) -> ReplenishPlan:
-    """Same plan as plan_replenishment, but with a forecast for every day instead of one flat daily figure.
+    """When to place the next order so it arrives as stock reaches the understocking limit, from a forecast for every day.
 
     `daily_pred[t]` = predicted units on day t (day 0 = the scenario date). The understocking limit on day t is the stock
     that would cover the next `understock_days` days of forecast demand, so it moves with the forecast.
@@ -158,7 +139,7 @@ def plan_replenishment_daily(daily_pred, inventory, rules: Rules, lead_time_days
     need = cum[t_all + U] - cum[t_all]                                             # stock that covers the next U days
     stock = inv - cum[t_all]
     hit = np.flatnonzero(stock <= need)
-    limit_day = max(int(hit[0]) - 1, 0) if hit.size else horizon - 1      # last whole day before the limit is crossed (as the flat plan rounds down)
+    limit_day = max(int(hit[0]) - 1, 0) if hit.size else horizon - 1      # last whole day before the limit is crossed (rounded down to a whole day)
 
     days_to_order = limit_day - lead
     order_now = days_to_order <= 0
@@ -173,23 +154,14 @@ def plan_replenishment_daily(daily_pred, inventory, rules: Rules, lead_time_days
     projection = pd.DataFrame({"Day": t, "Stock": np.round(np.maximum(level, 0), 1),
                                "Limit": np.round(cum[t + U] - cum[t], 1)})
     return ReplenishPlan(float(limit_day), order_day, arrival_day, order_now, inv - cum[arrival_day] < 0,
-                         int(round(stock_at_arrival)), order_qty, float(need[limit_day]), projection)
+                         int(round(stock_at_arrival)), order_qty, float(need[limit_day]), projection,
+                         float(inv - cum[arrival_day]))
 
 
 # ─────────────────────────────────────────────
 # Uncertainty of the replenishment plan (a range instead of one exact date)
 # ─────────────────────────────────────────────
 Z80 = 1.28     # an 80% range: 10% of the time demand is above it, 10% below
-
-
-def add_uncertainty(projection: pd.DataFrame, sigma, z=Z80) -> pd.DataFrame:
-    """Add Low / High stock columns. Each day's forecast is off by about `sigma` units (the model's test RMSE); if the
-    errors of different days are independent they add up as sigma x sqrt(days), so the band widens with time."""
-    band = z * float(sigma) * np.sqrt(projection["Day"].to_numpy(dtype=float))
-    out = projection.copy()
-    out["Low"] = np.round(np.maximum(out["Stock"] - band, 0), 1)
-    out["High"] = np.round(out["Stock"] + band, 1)
-    return out
 
 
 def order_window(daily_pred, inventory, rules: Rules, lead_time_days, sigma, z=Z80):
@@ -203,12 +175,82 @@ def order_window(daily_pred, inventory, rules: Rules, lead_time_days, sigma, z=Z
 
 
 # ─────────────────────────────────────────────
+# Stock fan and stock-out chance without simulation (the same uncertainty as order_window, written as a formula)
+# ─────────────────────────────────────────────
+Z50 = 0.674     # a 50% range: the middle half of the outcomes
+
+
+def _normal_cdf(x):
+    return 0.5 * (1 + np.vectorize(math.erf)(np.asarray(x, dtype=float) / math.sqrt(2)))
+
+
+def stock_fan(plan: ReplenishPlan, sigma, z80=Z80, z50=Z50) -> pd.DataFrame:
+    """The plan's stock projection with ranges around it. No random numbers: the result is the same every time.
+
+    Sales of the first t days are uncertain by about sigma x sqrt(t) (errors of different days are independent, the same
+    assumption as order_window), so the stock on day t is its expected value +/- z x sigma x sqrt(t): a fan that widens with time.
+    Columns added: Low / High (80% range), Low50 / High50 (50% range), Empty = chance that stock is at 0 on that day, and
+    Segment (False before the delivery, True from it on). The delivery day appears twice: once just BEFORE the order is added
+    (Segment False, so the line runs up to the delivery) and once with it. Stock cannot go below 0."""
+    out = plan.projection.copy()
+    out["Segment"] = out["Day"] >= plan.arrival_day
+    raw = out["Stock"].to_numpy(dtype=float)
+    arrive = out.index[out["Day"] == plan.arrival_day]
+    if len(arrive):
+        pre = out.loc[[arrive[0]]].copy()
+        pre["Stock"] = round(max(plan.expected_before_delivery, 0.0), 1)
+        pre["Segment"] = False
+        raw = np.append(raw, plan.expected_before_delivery)                   # the real (possibly negative) expectation, for the chance of 0
+        out = pd.concat([out, pre], ignore_index=True)
+        order = np.lexsort((out["Segment"].to_numpy(), out["Day"].to_numpy()))
+        out, raw = out.iloc[order].reset_index(drop=True), raw[order]
+    day = out["Day"].to_numpy(dtype=float)
+    spread = float(sigma) * np.sqrt(day)
+    stock = out["Stock"].to_numpy(dtype=float)
+    for suffix, z in (("", z80), ("50", z50)):
+        out["Low" + suffix] = np.round(np.maximum(stock - z * spread, 0), 1)
+        out["High" + suffix] = np.round(stock + z * spread, 1)
+    safe = np.where(spread > 0, spread, 1.0)
+    out["Empty"] = np.where(spread > 0, _normal_cdf(-raw / safe), (raw <= 0).astype(float))
+    return out
+
+
+def stockout_chance(plan: ReplenishPlan, sigma) -> float:
+    """Chance that stock has run out just before the delivery arrives: P(sales over the lead period > stock), normal approximation."""
+    spread = float(sigma) * math.sqrt(plan.arrival_day)
+    if spread <= 0:
+        return float(plan.expected_before_delivery <= 0)
+    return float(_normal_cdf(-plan.expected_before_delivery / spread))
+
+
+def arrival_range(plan: ReplenishPlan, sigma, z=Z80):
+    """(low, high) stock just before the delivery is added, as an 80% range."""
+    spread = z * float(sigma) * math.sqrt(plan.arrival_day)
+    e = plan.expected_before_delivery
+    return int(round(max(e - spread, 0))), int(round(max(e + spread, 0)))
+
+
+def cover_in_days(daily_pred, days, stock) -> np.ndarray:
+    """Days of forecast demand that `stock` lasts when held at the start of each day in `days` (forward-looking days of cover).
+
+    Same idea as the reorder floor, so stock equal to the floor is exactly `understock_days` of cover.
+    Beyond the forecast the last 30 days are repeated."""
+    d = np.maximum(np.asarray(daily_pred, dtype=float), 0.5)
+    cum = np.concatenate([[0.0], np.cumsum(np.concatenate([d, np.full(1000, d[-30:].mean())]))])
+    days = np.asarray(days, dtype=int)
+    reach = cum[days] + np.maximum(np.asarray(stock, dtype=float), 0)
+    return np.round(np.interp(reach, cum, np.arange(len(cum))) - days, 1)
+
+
+# ─────────────────────────────────────────────
 # The plan played forward with random sales (so the chart can show a spread, not one straight line)
 # ─────────────────────────────────────────────
 @dataclass
 class StockSimulation:
     bands: pd.DataFrame       # Day, Low, High (middle 80% of runs), Low50, High50 (middle 50%): stock, delivery included
-    paths: pd.DataFrame       # Day, Path, Stock: a few individual runs, drawn thin so the day-to-day wobble is visible
+    paths: pd.DataFrame       # Day, Path, Stock, Segment: a few individual runs, drawn thin so the day-to-day wobble is visible.
+                              # Segment is False before the delivery, True from it on; the delivery day appears twice (just before the
+                              # order is added, and with it), so a drawn line runs up to the delivery and then jumps
     p_stockout: float         # share of runs where stock hit 0 before the delivery arrived
     arrival_low: int          # stock left just BEFORE the delivery is added: 10th and 90th percentile of the runs
     arrival_high: int
@@ -221,7 +263,7 @@ def simulate_stock(daily_pred, inventory, plan: ReplenishPlan, sigma, n_runs=500
     Each day's sales are drawn from a gamma distribution whose mean is that day's forecast and whose spread is `sigma`
     (the model's test RMSE): never negative, and skewed like real sales (many ordinary days, a few big ones).
     Stock cannot go below 0 (a sale that cannot be filled is lost), and `plan.order_qty` is added on `plan.arrival_day`.
-    Days are independent, as in add_uncertainty; the rest of the plan (order day, quantity) is the one already computed."""
+    Days are independent; the rest of the plan (order day, quantity) is the one already computed."""
     days = plan.projection["Day"].to_numpy(dtype=int)
     n = int(days.max())                                                        # stock is shown for days 0..n
     d = np.maximum(np.asarray(daily_pred, dtype=float), 0.5)                   # 0.5 floor as in assess()
@@ -243,6 +285,10 @@ def simulate_stock(daily_pred, inventory, plan: ReplenishPlan, sigma, n_runs=500
                           "Low50": np.round(p25[days], 1), "High50": np.round(p75[days], 1)})
     show = min(n_show, n_runs)
     paths = pd.DataFrame({"Day": np.tile(days, show), "Path": np.repeat(np.arange(1, show + 1), len(days)),
-                          "Stock": stock[:show][:, days].ravel()})
+                          "Stock": stock[:show][:, days].ravel(), "Segment": np.tile(days >= plan.arrival_day, show)})
+    if plan.arrival_day in days:                                               # the stock just before the delivery, so the line is not cut
+        pre = pd.DataFrame({"Day": plan.arrival_day, "Path": np.arange(1, show + 1), "Stock": before[:show], "Segment": False})
+        paths = (pd.concat([paths, pre], ignore_index=True)
+                 .sort_values(["Path", "Day", "Segment"], kind="stable").reset_index(drop=True))
     return StockSimulation(bands, paths, float(np.mean(before <= 0)), int(round(np.percentile(before, 10))),
                            int(round(np.percentile(before, 90))), n_runs)

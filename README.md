@@ -12,6 +12,8 @@ Smart Retail Sales Prediction and Optimization System Using Machine Learning
 - **Time-based evaluation.** The latest 30% of dates are held out as the test set. Cleaning statistics, scaling and encoding use the
   training period only, and tuning uses time-ordered cross-validation on the training data. The league table is ranked on the test set;
   the training log also states whether the winner has the lowest cross-validation RMSE.
-- **Flat-demand stock plan.** The replenishment plan repeats one predicted daily figure, so treat the order date as an estimate.
+- **Day-by-day stock plan.** The replenishment plan predicts every future day separately with the same-day model. Footfall and marketing spend
+  follow the typical pattern for each day of the year, and the Holiday flag is a probability mix, because none of them is known in advance;
+  price, discount, promotion, weather and competitor price stay as entered. Treat the order date as an estimate (the dashboard shows a range).
 - **Data.** The dataset looks synthetic (for example, the Holiday flag differs between records of the same date), so real-world
   accuracy may differ.

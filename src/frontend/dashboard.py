@@ -171,7 +171,7 @@ def overview_tab(meta, X, spec, rules, period):
             st.altair_chart(charts.status_bar(table, unit.capitalize()), **STRETCH)
             st.markdown("**Days of cover**")
             st.altair_chart(charts.cover_histogram(table, rules, unit.capitalize()), **STRETCH)
-            st.caption("Dashed lines mark the understocking and overstocking limits.")
+            st.caption("Each bar counts the items with that many days of cover. Dashed lines mark the understocking and overstocking limits.")
         with right:
             st.markdown("**Status by category**")
             st.altair_chart(charts.status_by_category(table, unit), **STRETCH)
@@ -236,11 +236,10 @@ def predict_tab(models, spec, rules):
         st.subheader("Scenario")
         # Only combinations that exist in the data can be chosen: store -> category -> subcategory -> product.
         # (A product ID is not tied to one category in this dataset, so the product list depends on the three above it.)
-        a, b = st.columns(2)
+        a, date_col = st.columns(2)                                # the date is drawn into date_col further down, once the record is known
         store = a.selectbox("Store", lk["stores"])
         today = dt.date.today()                                    # the computer's date; the picker allows one year ahead
         last_day = max(today + dt.timedelta(days=365), lk["date_min"])
-        date = b.date_input("Date", min(max(today, lk["date_min"]), last_day), min_value=lk["date_min"], max_value=last_day)
         a, b = st.columns(2)
         category = a.selectbox("Category", data.categories_in_store(store))
         subcategory = b.selectbox("Subcategory", data.subcategories_in_store(store, category))
@@ -255,6 +254,13 @@ def predict_tab(models, spec, rules):
         stock_date = latest[1] if latest else None
         inv_help = f"Latest record: {latest[1]}" if latest else "No record for this store/product: using the category median."
         inventory = b.number_input("Stock on hand (units)", 0, 5000, inv_default, key=f"inv-{key}", help=inv_help)
+
+        # Date defaults to the date of the same record as the stock figure; with no record it falls back to today.
+        date_default = pd.Timestamp(stock_date).date() if stock_date else today
+        date_default = min(max(date_default, lk["date_min"]), last_day)
+        with date_col:
+            date = st.date_input("Date", date_default, min_value=lk["date_min"], max_value=last_day, key=f"date-{key}",
+                                 help="Defaults to the date of the latest record for this product; change it to plan another day.")
 
         a, b = st.columns(2)
         price = a.number_input("Unit price", 0.5, 5000.0, float(round(typ["price"], 2)), step=1.0, key=f"price-{category}-{subcategory}")
@@ -305,10 +311,12 @@ def predict_tab(models, spec, rules):
             for d in lk["discounts"]:
                 v = _at_discount(values, d)                            # same promotion rule as the headline number and the Promotion tab
                 sweep.append({"Discount": d, "Predicted": float(model.predict(predictor.encode(predictor.build_inputs(**v)))[0])})
-            st.altair_chart(charts.what_if_line(pd.DataFrame(sweep), "Discount", "Discount %"), **STRETCH)
+            st.altair_chart(charts.what_if_line(pd.DataFrame(sweep), "Discount", "Discount %", current=discount), **STRETCH)
             lo, hi = sweep[0], sweep[-1]
-            st.caption(f"A promotion is assumed whenever the discount is above 0 (or the Promotion toggle is on): the same rule as the headline number and the Promotion tab. Predicted units go from "
-                       f"{lo['Predicted']:.1f} at {lo['Discount']}% to {hi['Predicted']:.1f} at {hi['Discount']}%. The axis starts at 0 so the size of the effect is not exaggerated. This is what the model links to a discount in past data, not a measured price response.")
+            st.caption(f"Dots = the model's answer at each discount level in the data; the curve joins them smoothly, because the effect of a discount is not a straight line. "
+                       f"The ringed dot is the current scenario. Predicted units go from {lo['Predicted']:.1f} at {lo['Discount']}% to {hi['Predicted']:.1f} at {hi['Discount']}%. "
+                       "A promotion is assumed whenever the discount is above 0 (or the Promotion toggle is on), the same rule as the headline number and the Promotion tab. "
+                       "The axis starts at 0 so the size of the effect is not exaggerated. This is what the model links to a discount in past data, not a measured price response.")
 
         with t_promo:
             if res["Status"] == rec.OVER:
@@ -317,15 +325,11 @@ def predict_tab(models, spec, rules):
                 st.info("Promotion advice appears here when the item is overstocked.")
 
         with t_reorder:
-            if res["Status"] == rec.UNDER:
-                st.info(f"Stock is already below the {rules.understock_days}-day limit, so the advice is to replenish now "
-                        f"(see the recommendation above).")
-            else:
-                gap = (date - stock_date).days if stock_date else 0
-                if stock_date and inventory == inv_default and gap > 7:
-                    st.warning(f"The stock figure is from {stock_date:%d %b %Y}, {gap} days before the scenario date. The plan treats it as the "
-                               f"stock on {date:%d %b %Y}; enter the current stock if it has changed.", icon="🕒")
-                replenish_panel(pred, inventory, date, rules, res, values, model)
+            gap = (date - stock_date).days if stock_date else 0
+            if stock_date and inventory == inv_default and gap > 7:
+                st.warning(f"The stock figure is from {stock_date:%d %b %Y}, {gap} days before the scenario date. The plan treats it as the "
+                           f"stock on {date:%d %b %Y}; enter the current stock if it has changed.", icon="🕒")
+            replenish_panel(inventory, date, rules, res, values, model)
 
         with t_models:
             st.markdown("**Compare with the other models**")
@@ -378,7 +382,7 @@ def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res)
            ("Days of cover", f"{best['Cover_Days']:.1f}", f"{best['Cover_Days'] - base['Cover_Days']:+.1f}")])
 
     st.altair_chart(charts.promo_cover_curve(opt, rules), **STRETCH)
-    st.caption(f"Cover at each discount, predicted by {model.name} with the promotion switched on. "
+    st.caption(f"Cover at each discount, predicted by {model.name} with the promotion switched on (dots = tested levels, curve = smooth join; it falls faster than a straight line because cover is stock divided by demand). "
                f"Estimated daily sales value: {base['Daily_Sales_Value']:,.0f} now, {best['Daily_Sales_Value']:,.0f} with the suggested discount.")
     with st.expander("All discount levels tested"):
         show = opt.copy()
@@ -395,20 +399,15 @@ def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res)
 # ─────────────────────────────────────────────
 # Reorder timing for sufficient / overstocked items (used inside the Predict & recommend tab)
 # ─────────────────────────────────────────────
-def replenish_panel(pred, inventory, start, rules, res, values=None, model=None):
-    """Sufficient stock: when to place the next order. Overstocking: the date before which not to reorder."""
-    if res["Status"] == rec.UNDER:          # understocking already says "replenish now"
-        return
+def replenish_panel(inventory, start, rules, res, values, model):
+    """Sufficient stock: when to place the next order. Overstocking: the date before which not to reorder.
+    Understocking: order today; the chart shows how stock moves until the delivery arrives.
+
+    Demand is forecast one day at a time: the model (which predicts a single day from that day's own conditions) is run for
+    every day from `start`, with the season (month, holiday odds, footfall, marketing) changing day by day."""
     lead = int(st.session_state.get("lead_time_days", 7))
-    daily = values is not None and model is not None and st.toggle(
-        "Forecast demand day by day", value=True, key="daily_forecast",
-        help="On: every future day gets its own prediction. Off: today's prediction is repeated every day (flat demand).")
-    if daily:
-        daily_pred = predictor.forecast_daily(values, start, 180, model, data.seasonal_profile())
-        plan = rec.plan_replenishment_daily(daily_pred, inventory, rules, lead)
-    else:
-        daily_pred = np.full(180, float(pred))
-        plan = rec.plan_replenishment(pred, inventory, rules, lead)
+    daily_pred = predictor.forecast_daily(values, start, 180, model, data.seasonal_profile())
+    plan = rec.plan_replenishment_daily(daily_pred, inventory, rules, lead)
     # How far off a day's forecast typically is: the test RMSE of the selected model (per record, i.e. per item and day)
     scores = st.session_state.get("rmse_by_model", {})
     sigma = float(scores.get(getattr(model, "name", None), np.mean(list(scores.values())) if scores else 11.0))
@@ -417,10 +416,14 @@ def replenish_panel(pred, inventory, start, rules, res, values=None, model=None)
     arrival_date = start + dt.timedelta(days=plan.arrival_day)
     early_date, late_date = start + dt.timedelta(days=early), start + dt.timedelta(days=late)
     over = res["Status"] == rec.OVER
+    under = res["Status"] == rec.UNDER
     when = "today" if plan.order_day == 0 else f"in about {plan.order_day} days"
     span = (f"{early_date:%d %b}" if early == late else f"{early_date:%d %b} to {late_date:%d %b}")
     if plan.stockout_risk:
         st.error(f"Order **today**. With a {lead}-day lead time, stock is expected to run out before the delivery arrives.", icon="🚨")
+    elif under:
+        st.warning(f"Order **today**. Stock is already below the {rules.understock_days}-day limit. An order placed now should arrive "
+                   f"about {arrival_date:%d %b %Y} ({lead}-day lead time); the chart shows the stock until then.", icon="⚠️")
     elif plan.order_now:
         st.warning(f"Order **today**. With a {lead}-day lead time, stock would fall below the {rules.understock_days}-day "
                    "limit before a later order could arrive.", icon="⚠️")
@@ -430,25 +433,37 @@ def replenish_panel(pred, inventory, start, rules, res, values=None, model=None)
         st.success(f"Place the next order around **{order_date:%d %b %Y}** ({when}); likely between {span}. "
                    f"It should arrive about {arrival_date:%d %b %Y}, as stock reaches the {rules.understock_days}-day limit.", icon="📅")
 
-    # Play the plan forward with random daily sales: the ranges, the sample paths and the chance of a stock-out all come from the same runs
-    sim = rec.simulate_stock(daily_pred, inventory, plan, sigma)
-    to_date = lambda days: [pd.Timestamp(start) + pd.Timedelta(days=int(d)) for d in days]
-    proj = plan.projection.merge(sim.bands, on="Day")
-    proj = proj.assign(Date=to_date(proj["Day"]))
-    paths = sim.paths.assign(Date=to_date(sim.paths["Day"]))
-    lo, hi = sim.arrival_low, sim.arrival_high          # stock left just BEFORE the delivery is added (the old range was centred on stock + the order)
+    # Expected stock with ranges that widen with time (a formula from the model's typical error, no random runs)
+    fan = rec.stock_fan(plan, sigma)
+    fan = fan.assign(Date=[pd.Timestamp(start) + pd.Timedelta(days=int(d)) for d in fan["Day"]])
+    p_out = rec.stockout_chance(plan, sigma)
+    lo, hi = rec.arrival_range(plan, sigma)             # stock left just BEFORE the delivery is added
     cards([("Order around", f"{order_date:%d %b %Y}", f"likely {span}" if early != late else when),
            ("Expected arrival", f"{arrival_date:%d %b %Y}", f"{lead}-day lead time"),
            ("Order (units)", f"{plan.order_qty:,}", f"to {rules.target_days}-day cover"),
            ("Stock on arrival", f"about {plan.stock_at_arrival:,}", f"likely {lo:,} to {hi:,}")])
-    st.altair_chart(charts.replenish_timeline(proj, plan.limit_units, order_date, arrival_date, (early_date, late_date), paths=paths), **STRETCH)
-    st.caption(f"Bold line = expected stock. Shading = where stock ended up in the middle 50% and 80% of {sim.n_runs} simulated runs; the thin grey "
-               f"lines are five of those runs. A single day's sales are very uncertain (the model is typically off by about {sigma:.0f} units a day), "
-               "but good and bad days largely cancel out over a few weeks, so the runs stay close to the expected line. "
-               f"{sim.p_stockout:.0%} of the runs ran out of stock before the delivery arrived.")
-    st.caption("The plan keeps today's price, discount, promotion, weather and competitor price for the whole period; with the day-by-day "
-               "forecast only the season (month, holiday odds, footfall, marketing) changes. The runs use the model's typical daily error and "
-               "assume errors on different days are independent, so the range is too narrow if the model is consistently off for this item.")
+    unit = st.radio("Show stock as", ["Units", "Days of cover"], horizontal=True, key="reorder_unit",
+                    help="Days of cover = how many days the stock lasts at the forecast demand. The reorder floor and the target are flat lines in this view.")
+    cover_view = unit == "Days of cover"
+    show_paths = st.toggle("Show example sales paths", value=True, key="reorder_show_paths",
+                           help="A few random but plausible runs of daily sales, to show how jagged real stock is. "
+                                "The dark line is still the expected stock.")
+    if show_paths and st.button("Draw new paths", key="reorder_redraw"):
+        st.session_state["reorder_seed"] = int(st.session_state.get("reorder_seed", 0)) + 1
+    paths = None
+    if show_paths:
+        sim = rec.simulate_stock(daily_pred, inventory, plan, sigma, n_show=5, seed=int(st.session_state.get("reorder_seed", 0)))
+        paths = sim.paths.assign(Date=[pd.Timestamp(start) + pd.Timedelta(days=int(d)) for d in sim.paths["Day"]])
+    if cover_view:
+        for col in ("Stock", "Low", "High", "Low50", "High50"):
+            fan[col] = rec.cover_in_days(daily_pred, fan["Day"], fan[col])
+        fan["Limit"] = float(rules.understock_days)
+        if paths is not None:
+            paths["Stock"] = rec.cover_in_days(daily_pred, paths["Day"], paths["Stock"])
+    st.altair_chart(charts.replenish_timeline(fan, order_date, arrival_date, window=(early_date, late_date), unit=unit,
+                                              target=rules.target_days if cover_view else None, paths=paths), **STRETCH)
+    risk = "under 1%" if p_out < 0.01 else f"{p_out:.0%}"
+    st.caption(f"Chance of running out before the delivery arrives: {risk}.")
 
 
 # ─────────────────────────────────────────────

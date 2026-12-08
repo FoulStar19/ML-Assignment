@@ -109,18 +109,39 @@ def predict_variant(spec, X, data_stamp) -> np.ndarray:
     return variant_predictions(spec.name, spec.model_file.stat().st_mtime, data_stamp, X)
 
 
+def _level_for(profile, kind):
+    """Function date -> typical `kind` ("footfall" / "marketing") for that day of the year (per month if no daily profile)."""
+    by_day, by_month = profile.get(f"{kind}_by_day"), profile[f"{kind}_by_month"]
+    return (lambda day: by_day[pd.Timestamp(day).strftime("%m-%d")]) if by_day else (lambda day: by_month[pd.Timestamp(day).month])
+
+
 def forecast_daily(values, start, n_days, model, profile) -> np.ndarray:
     
     start = pd.Timestamp(start)
     days = [start + pd.Timedelta(days=d) for d in range(n_days)]
-    ff, mk = profile["footfall_by_month"], profile["marketing_by_month"]
+    ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing")      # typical footfall / marketing of each calendar day
     rows = []
     for day in days:
         for holiday in (False, True):
             v = {**values, "month": day.month, "holiday": holiday,
-                 "footfall": values["footfall"] * ff[day.month] / ff[start.month],
-                 "marketing": values["marketing"] * mk[day.month] / mk[start.month]}
+                 "footfall": values["footfall"] * ff(day) / ff(start),
+                 "marketing": values["marketing"] * mk(day) / mk(start)}
             rows.append(build_inputs(**v))
     pred = model.predict(encode(pd.concat(rows, ignore_index=True))).reshape(n_days, 2)
     p = np.array([profile["holiday_prob"][day.strftime("%m-%d")] for day in days])
     return (1 - p) * pred[:, 0] + p * pred[:, 1]
+
+
+def future_style_predictions(model, raw: pd.DataFrame, profile) -> np.ndarray:
+    """Predict held-out rows the way forecast_daily sees a future day: footfall and marketing spend are the typical value for
+    the month and the holiday flag is a probability mix, because none of them is known in advance.
+    `raw` = processed rows (FEATURES plus Date). Their error shows how far off a real future forecast is."""
+    df = raw[FEATURES].copy()
+    dates = pd.to_datetime(raw["Date"])
+    ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing")
+    df["Customer_Footfall"] = [ff(day) for day in dates]
+    df["Marketing_Spend"] = [mk(day) for day in dates]
+    p = dates.dt.strftime("%m-%d").map(profile["holiday_prob"]).to_numpy(dtype=float)
+    no_holiday = model.predict(encode(df.assign(Holiday=0)))
+    holiday = model.predict(encode(df.assign(Holiday=1)))
+    return (1 - p) * no_holiday + p * holiday

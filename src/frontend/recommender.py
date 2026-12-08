@@ -200,3 +200,49 @@ def order_window(daily_pred, inventory, rules: Rules, lead_time_days, sigma, z=Z
     early = plan_replenishment_daily(d + step, inventory, rules, lead_time_days).order_day
     late = plan_replenishment_daily(np.maximum(d - step, 0.5), inventory, rules, lead_time_days).order_day
     return int(min(early, late)), int(max(early, late))
+
+
+# ─────────────────────────────────────────────
+# The plan played forward with random sales (so the chart can show a spread, not one straight line)
+# ─────────────────────────────────────────────
+@dataclass
+class StockSimulation:
+    bands: pd.DataFrame       # Day, Low, High (middle 80% of runs), Low50, High50 (middle 50%): stock, delivery included
+    paths: pd.DataFrame       # Day, Path, Stock: a few individual runs, drawn thin so the day-to-day wobble is visible
+    p_stockout: float         # share of runs where stock hit 0 before the delivery arrived
+    arrival_low: int          # stock left just BEFORE the delivery is added: 10th and 90th percentile of the runs
+    arrival_high: int
+    n_runs: int
+
+
+def simulate_stock(daily_pred, inventory, plan: ReplenishPlan, sigma, n_runs=500, n_show=5, seed=0) -> StockSimulation:
+    """Play `plan` forward `n_runs` times with random daily sales instead of the forecast repeated exactly.
+
+    Each day's sales are drawn from a gamma distribution whose mean is that day's forecast and whose spread is `sigma`
+    (the model's test RMSE): never negative, and skewed like real sales (many ordinary days, a few big ones).
+    Stock cannot go below 0 (a sale that cannot be filled is lost), and `plan.order_qty` is added on `plan.arrival_day`.
+    Days are independent, as in add_uncertainty; the rest of the plan (order day, quantity) is the one already computed."""
+    days = plan.projection["Day"].to_numpy(dtype=int)
+    n = int(days.max())                                                        # stock is shown for days 0..n
+    d = np.maximum(np.asarray(daily_pred, dtype=float), 0.5)                   # 0.5 floor as in assess()
+    mean = np.concatenate([d, np.full(max(n - len(d), 0), d[-30:].mean())])[:n]   # beyond the forecast: last 30 days repeated
+    sigma = max(float(sigma), 1e-6)
+    rng = np.random.default_rng(seed)
+    sales = np.rint(rng.gamma(mean ** 2 / sigma ** 2, sigma ** 2 / mean, size=(n_runs, n)))   # whole units
+    stock = np.empty((n_runs, n + 1))
+    stock[:, 0] = float(inventory)
+    before = stock[:, min(plan.arrival_day, n)].copy()
+    for t in range(n + 1):
+        if t == plan.arrival_day:
+            before = stock[:, t].copy()                                        # what is left when the truck arrives
+            stock[:, t] += plan.order_qty
+        if t < n:
+            stock[:, t + 1] = np.maximum(stock[:, t] - sales[:, t], 0)
+    p10, p25, p75, p90 = np.percentile(stock, [10, 25, 75, 90], axis=0)
+    bands = pd.DataFrame({"Day": days, "Low": np.round(p10[days], 1), "High": np.round(p90[days], 1),
+                          "Low50": np.round(p25[days], 1), "High50": np.round(p75[days], 1)})
+    show = min(n_show, n_runs)
+    paths = pd.DataFrame({"Day": np.tile(days, show), "Path": np.repeat(np.arange(1, show + 1), len(days)),
+                          "Stock": stock[:show][:, days].ravel()})
+    return StockSimulation(bands, paths, float(np.mean(before <= 0)), int(round(np.percentile(before, 10))),
+                           int(round(np.percentile(before, 90))), n_runs)

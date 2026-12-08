@@ -39,9 +39,6 @@ REQUIRED_COLS = sorted(set(NUMERIC_COLS + TEXT_COLS + FLAG_COLS + [ID_COL, DATE_
 # ─────────────────────────────────────────────
 # 2. DATA CLEANING
 # ─────────────────────────────────────────────
-# Anything computed from the data (medians, most common values, outlier limits) uses only the training period, i.e. the
-# earliest dates before the test cut-off, so no information from the test period flows into the training data.
-# (Rows removed by cleaning can move the cut-off used by data_modeling by a few rows; the effect is negligible.)
 def _median(fit, everything):
     return fit.median() if fit.notna().any() else everything.median()
 

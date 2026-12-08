@@ -46,7 +46,7 @@ def train_mlp_base():
         "mlp": {
             "train_metrics": evaluate_model(y_train, train_pred_mlp),
             "test_metrics": evaluate_model(y_test, test_pred_mlp),
-            "cv": cv_evaluate(mlp_model, X_train, y_train, CV),   # same folds as the tuned search, so the CV RMSE is comparable
+            "cv": cv_evaluate(mlp_model, X_train, y_train, CV),   
             "timing": {"fit_seconds": fit_seconds, "predict_ms_per_1000": predict_speed(mlp_model, X_test)}
         }
     }

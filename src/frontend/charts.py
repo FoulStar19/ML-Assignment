@@ -22,31 +22,31 @@ def cards(items, cols=4):
     st.markdown(f'<div class="card-grid" style="--cols:{cols}">{html}</div>', unsafe_allow_html=True)
 
 
-def status_bar(df):
+def status_bar(df, unit="Records"):
     counts = df["Status"].value_counts().reindex(list(STATUS_COLORS), fill_value=0).rename_axis("Status").reset_index(name="Rows")
     return (alt.Chart(counts).mark_bar(cornerRadiusEnd=4)
-            .encode(y=alt.Y("Status:N", sort=list(STATUS_COLORS), title=None), x=alt.X("Rows:Q", title="Records"),
+            .encode(y=alt.Y("Status:N", sort=list(STATUS_COLORS), title=None), x=alt.X("Rows:Q", title=unit),
                     color=alt.Color("Status:N", scale=STATUS_SCALE, legend=None), tooltip=["Status", "Rows"])
             .properties(height=150))
 
 
-def status_by_category(df):
-    return (alt.Chart(df).mark_bar()
-            .encode(y=alt.Y("Product_Category:N", title=None), x=alt.X("count():Q", stack="normalize", title="Share of records", axis=alt.Axis(format="%")),
+def status_share(df, field, unit="records"):
+    """Share of Understocking / Overstocking / Sufficient for every value of `field` (Store_ID, category...).
+    The group size is written in each label: a 100% bar looks the same for 5 items and for 5,000."""
+    d = df.dropna(subset=[field])[[field, "Status"]].copy()
+    counts = d[field].value_counts()
+    d["Group"] = d[field].map(lambda v: f"{v} (n={counts[v]:,})")
+    order = [f"{v} (n={c:,})" for v, c in counts.items()]
+    return (alt.Chart(d).mark_bar()
+            .encode(y=alt.Y("Group:N", sort=order, title=None, axis=alt.Axis(labelLimit=240)),
+                    x=alt.X("count():Q", stack="normalize", title=f"Share of {unit}", axis=alt.Axis(format="%")),
                     color=alt.Color("Status:N", scale=STATUS_SCALE, legend=alt.Legend(orient="bottom", title=None)),
-                    tooltip=["Product_Category", "Status", "count()"])
-            .properties(height=260))
+                    tooltip=[field, "Status", alt.Tooltip("count():Q", title=unit.capitalize())])
+            .properties(height=max(160, 30 * len(counts) + 70)))
 
 
-def status_share(df, field):
-    """Share of Understocking / Overstocking / Sufficient records for every value of `field` (Store_ID, category...)."""
-    n = df[field].nunique()
-    return (alt.Chart(df).mark_bar()
-            .encode(y=alt.Y(f"{field}:N", title=None, axis=alt.Axis(labelLimit=200)),
-                    x=alt.X("count():Q", stack="normalize", title="Share of records", axis=alt.Axis(format="%")),
-                    color=alt.Color("Status:N", scale=STATUS_SCALE, legend=alt.Legend(orient="bottom", title=None)),
-                    tooltip=[field, "Status", "count()"])
-            .properties(height=max(160, 30 * n + 70)))
+def status_by_category(df, unit="records"):
+    return status_share(df, "Product_Category", unit)
 
 
 def status_over_time(df):
@@ -60,18 +60,29 @@ def status_over_time(df):
             .properties(height=260))
 
 
-def cover_histogram(df, rules):
-    rule_df = pd.DataFrame({"days": [rules.understock_days, rules.overstock_days]})
-    hist = (alt.Chart(df).mark_bar(color="#6c8ebf", opacity=0.8)
-            .encode(x=alt.X("Cover_Days:Q", bin=alt.Bin(maxbins=40), title="Days of cover (stock / predicted daily units)"),
-                    y=alt.Y("count():Q", title="Records")))
-    rules_ = alt.Chart(rule_df).mark_rule(strokeDash=[5, 4], size=2, color="#444").encode(x="days:Q")
+def cover_histogram(df, rules, unit="Records"):
+    """Days of cover. Very long covers (tiny predicted demand) would squeeze everything into one bar, so the axis stops at
+    3 x the overstocking limit and the last bar holds everything above it."""
+    cap = max(rules.overstock_days * 3, 1)
+    d = pd.DataFrame({"Cover_Shown": df["Cover_Days"].clip(upper=cap - 1e-6)})
+    n_cut = int((df["Cover_Days"] >= cap).sum())
+    xt = f"Days of cover (stock / predicted daily units)" + (f"; {n_cut:,} above {cap} days are in the last bar" if n_cut else "")
+    dom = alt.Scale(domain=[0, cap])
+    hist = (alt.Chart(d).mark_bar(color="#6c8ebf", opacity=0.8)
+            .encode(x=alt.X("Cover_Shown:Q", bin=alt.Bin(extent=[0, cap], step=cap / 40), scale=dom, title=xt),
+                    y=alt.Y("count():Q", title=unit)))
+    lim = pd.DataFrame({"Limit": [f"Understocking limit ({rules.understock_days} days)", f"Overstocking limit ({rules.overstock_days} days)"],
+                        "days": [rules.understock_days, rules.overstock_days]})
+    rules_ = (alt.Chart(lim).mark_rule(strokeDash=[5, 4], size=2)
+              .encode(x=alt.X("days:Q", scale=dom),
+                      color=alt.Color("Limit:N", scale=alt.Scale(domain=list(lim["Limit"]), range=["#d62728", "#ff7f0e"]),
+                                      legend=alt.Legend(orient="bottom", title=None))))
     return (hist + rules_).properties(height=260)
 
 
 def stock_vs_demand(inventory, pred, rules):
     d = pd.DataFrame({
-        "Item": ["Stock on hand", f"Demand ({rules.understock_days} days)", f"Target stock ({rules.target_days} days)", f"Overstock line ({rules.overstock_days} days)"],
+        "Item": ["Stock on hand", f"Understocking line ({rules.understock_days} days)", f"Target stock ({rules.target_days} days)", f"Overstock line ({rules.overstock_days} days)"],
         "Units": [inventory, pred * rules.understock_days, pred * rules.target_days, pred * rules.overstock_days]})
     d["Units"] = d["Units"].round(0)
     return (alt.Chart(d).mark_bar(cornerRadiusEnd=4)
@@ -88,30 +99,25 @@ def what_if_line(df, xcol, xtitle):
             .properties(height=200))
 
 
-def metric_bars(df, metric, title, lower_better=True):
-    d = df.reset_index().rename(columns={"index": "Model"})
-    best = d[metric].idxmin() if lower_better else d[metric].idxmax()
-    d["Best"] = d.index == best
-    return (alt.Chart(d).mark_bar(cornerRadiusEnd=4)
-            .encode(y=alt.Y("Model:N", sort=None, title=None), x=alt.X(f"{metric}:Q", title=title),
-                    color=alt.condition("datum.Best", alt.value("#2ca02c"), alt.value("#9aa5b1")),
-                    tooltip=["Model", alt.Tooltip(f"{metric}:Q", format=".3f")])
-            .properties(height=160))
-
-
 def actual_vs_predicted(actual, pred):
     d = pd.DataFrame({"Actual": actual, "Predicted": pred})
     top = float(max(d.max()))
-    pts = alt.Chart(d).mark_circle(size=14, opacity=0.25).encode(x=alt.X("Actual:Q", title="Actual units sold"), y=alt.Y("Predicted:Q", title="Predicted units sold"))
+    dom = alt.Scale(domain=[0, top])      # the same range on both axes, so the dashed line really is "predicted = actual"
+    pts = alt.Chart(d).mark_circle(size=14, opacity=0.25).encode(x=alt.X("Actual:Q", title="Actual units sold", scale=dom), y=alt.Y("Predicted:Q", title="Predicted units sold", scale=dom))
     line = alt.Chart(pd.DataFrame({"x": [0, top], "y": [0, top]})).mark_line(color="#d62728", strokeDash=[5, 4]).encode(x="x:Q", y="y:Q")
     return (pts + line).properties(height=300)
 
 
 def residual_hist(actual, pred):
     d = pd.DataFrame({"Error": pred - actual})
-    return (alt.Chart(d).mark_bar(color="#6c8ebf")
-            .encode(x=alt.X("Error:Q", bin=alt.Bin(maxbins=40), title="Predicted - actual (units)"), y=alt.Y("count():Q", title="Records"))
-            .properties(height=300))
+    hist = (alt.Chart(d).mark_bar(color="#6c8ebf")
+            .encode(x=alt.X("Error:Q", bin=alt.Bin(maxbins=40), title="Predicted - actual (units)"), y=alt.Y("count():Q", title="Records")))
+    mean = float(d["Error"].mean())
+    lines = pd.DataFrame({"x": [0.0, mean], "Line": ["No error", f"Mean error ({mean:+.2f})"]})
+    rules_ = (alt.Chart(lines).mark_rule(size=2, strokeDash=[5, 4])
+              .encode(x="x:Q", color=alt.Color("Line:N", scale=alt.Scale(domain=list(lines["Line"]), range=["#444444", "#d62728"]),
+                                               legend=alt.Legend(orient="bottom", title=None))))
+    return (hist + rules_).properties(height=300)
 
 
 def bar_h(df, label, value, title, color="#6c8ebf", fmt=".3f", extra=()):
@@ -141,21 +147,31 @@ def promo_cover_curve(options, rules):
     return (line + pts + rules_).properties(height=220)
 
 
-def replenish_timeline(proj, limit_units, order_date, arrival_date, order_range=None):
-    """Expected stock with a shaded likely range, the delivery jump, the understocking level and the order window.
+def replenish_timeline(proj, limit_units, order_date, arrival_date, order_range=None, paths=None):
+    """Expected stock with shaded likely ranges, a few simulated outcomes, the delivery jump, the understocking level and the order window.
 
-    `proj` needs Date and Stock; if it also has Low / High the likely range is shaded. `order_range` = (earliest, latest)
-    dates for placing the order; it is drawn as a band instead of one exact line."""
-    proj = proj.assign(Segment=proj["Date"] >= pd.Timestamp(arrival_date))      # the delivery is a jump, so draw before / after separately
+    `proj` needs Date and Stock; Low / High (middle 80% of simulated runs) shade the wider range and Low50 / High50 (middle 50%)
+    the inner one when present. `paths` = optional long table (Date, Path, Stock) of a few single runs, drawn thin so the
+    day-to-day wobble shows. `order_range` = (earliest, latest) dates for placing the order; drawn as a band, not one exact line."""
+    cut = pd.Timestamp(arrival_date)
+    proj = proj.assign(Segment=proj["Date"] >= cut)                            # the delivery is a jump, so draw before / after separately
     x = alt.X("Date:T", title=None)
+    y_title = "Units in stock"
     layers = []
     if "Low" in proj.columns:
-        layers.append(alt.Chart(proj).mark_area(color="#1f77b4", opacity=0.18)
-                      .encode(x=x, y=alt.Y("Low:Q", title="Units in stock"), y2="High:Q", detail="Segment:N"))
+        layers.append(alt.Chart(proj).mark_area(color="#1f77b4", opacity=0.14)
+                      .encode(x=x, y=alt.Y("Low:Q", title=y_title), y2="High:Q", detail="Segment:N"))
+    if "Low50" in proj.columns:
+        layers.append(alt.Chart(proj).mark_area(color="#1f77b4", opacity=0.22)
+                      .encode(x=x, y=alt.Y("Low50:Q", title=y_title), y2="High50:Q", detail="Segment:N"))
+    if paths is not None and len(paths):
+        p = paths.assign(Segment=paths["Date"] >= cut)
+        layers.append(alt.Chart(p).mark_line(color="#5b6b7f", strokeWidth=1, opacity=0.6)
+                      .encode(x=x, y=alt.Y("Stock:Q", title=y_title), detail=["Path:N", "Segment:N"]))
     layers.append(alt.Chart(proj).mark_line(color="#1f77b4", strokeWidth=2.5)
-                  .encode(x=x, y=alt.Y("Stock:Q", title="Units in stock"), detail="Segment:N",
+                  .encode(x=x, y=alt.Y("Stock:Q", title=y_title), detail="Segment:N",
                           tooltip=[alt.Tooltip("Date:T", format="%d %b %Y"), alt.Tooltip("Stock:Q", title="Expected stock", format=".0f")]
-                                  + ([alt.Tooltip("Low:Q", title="Likely low", format=".0f"), alt.Tooltip("High:Q", title="Likely high", format=".0f")]
+                                  + ([alt.Tooltip("Low:Q", title="Likely low (80%)", format=".0f"), alt.Tooltip("High:Q", title="Likely high (80%)", format=".0f")]
                                      if "Low" in proj.columns else [])))
     legend_color = alt.Color("Line:N", scale=alt.Scale(domain=["Understocking level"], range=["#d62728"]),
                              legend=alt.Legend(orient="bottom", title=None))
@@ -205,6 +221,15 @@ def metric_compare(df, metric, title, mode="min", fmt=".3f", height=None):
     key = d[metric].abs() if mode == "abs" else d[metric]
     best = key.idxmax() if mode == "max" else key.idxmin()
     d["Best"] = d.index == best
+    ref = float(key.iloc[best])
+
+    def _label(v, k):
+        s = format(float(v), fmt)
+        if k == key.iloc[best] or not ref:
+            return s
+        worse = (ref - float(k)) / abs(ref) * 100 if mode == "max" else (float(k) - ref) / abs(ref) * 100
+        return s if abs(worse) < 0.05 else f"{s}  (+{worse:.1f}% worse)"
+    d["Label"] = [_label(v, k) for v, k in zip(d[metric], key)]       # bars start at 0, so small gaps are invisible: say them in words
     order = list(d.assign(_k=key).sort_values("_k", ascending=(mode != "max"))["Variant"])
     base = alt.Chart(d).encode(y=_variant_axis(order))
     bars = (base.mark_bar(cornerRadiusEnd=4, stroke="#2ca02c")
@@ -212,9 +237,11 @@ def metric_compare(df, metric, title, mode="min", fmt=".3f", height=None):
                     color=alt.Color("Version:N", scale=VERSION_SCALE, legend=alt.Legend(orient="bottom", title=None)),
                     strokeWidth=alt.condition("datum.Best", alt.value(3), alt.value(0)),
                     tooltip=["Variant", alt.Tooltip(f"{metric}:Q", format=fmt)]))
-    labels = (base.mark_text(align="left", baseline="middle", dx=5, fontSize=11)
-              .encode(x=alt.X(f"{metric}:Q"), text=alt.Text(f"{metric}:Q", format=fmt)))
-    return (bars + labels).properties(height=height or _chart_height(len(d)))
+    pos = (base.mark_text(align="left", baseline="middle", dx=5, fontSize=11)
+           .encode(x=alt.X(f"{metric}:Q"), text="Label:N").transform_filter(f"datum['{metric}'] >= 0"))
+    neg = (base.mark_text(align="right", baseline="middle", dx=-5, fontSize=11)        # a negative bar (Bias) grows to the left
+           .encode(x=alt.X(f"{metric}:Q"), text="Label:N").transform_filter(f"datum['{metric}'] < 0"))
+    return (bars + pos + neg).properties(height=height or _chart_height(len(d)))
 
 
 def train_vs_test_r2(df, height=None):

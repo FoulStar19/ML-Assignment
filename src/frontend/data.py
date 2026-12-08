@@ -6,14 +6,24 @@ import streamlit as st
 from .config import DATE_COL, PROCESSED_FILE, STOCK_COLS, TARGET, TEST_FILE, TRAIN_FILE, get_feature_columns
 
 
+def _stamp(*paths):
+    """Modification times of the given files. Passed to a cached function as an argument (no leading underscore), so the cache
+    refreshes whenever the pipeline rewrites a file instead of serving the old data until the app is restarted."""
+    return tuple(p.stat().st_mtime if p.exists() else 0.0 for p in paths)
+
+
 def missing_data_files():
     return [str(p) for p in (PROCESSED_FILE, TRAIN_FILE, TEST_FILE) if not p.exists()]
 
 
 @st.cache_data(show_spinner="Loading data...")
+def _load_processed(stamp):
+    return pd.read_csv(PROCESSED_FILE, parse_dates=[DATE_COL])
+
+
 def load_processed():
     """The full processed dataset (one row per transaction, readable categories)."""
-    return pd.read_csv(PROCESSED_FILE, parse_dates=[DATE_COL])
+    return _load_processed(_stamp(PROCESSED_FILE))
 
 
 @st.cache_data(show_spinner="Loading test period...")
@@ -27,14 +37,22 @@ def load_test(mtime):          # no leading underscore: Streamlit only hashes ar
 
 
 @st.cache_data
-def train_sales_distribution():
-    """Units_Sold of the training period, used to decide what counts as 'high demand'."""
+def _train_sales_distribution(stamp):
     return pd.read_csv(TRAIN_FILE, usecols=[TARGET])[TARGET].to_numpy()
 
 
-@st.cache_data
+def train_sales_distribution():
+    """Units_Sold of the training period, used to decide what counts as 'high demand'."""
+    return _train_sales_distribution(_stamp(TRAIN_FILE))
+
+
 def lookups():
     """Options and typical values for the prediction form."""
+    return _lookups(_stamp(PROCESSED_FILE))
+
+
+@st.cache_data
+def _lookups(stamp):
     df = load_processed()
     mode = lambda s: s.mode().iloc[0]
     return {
@@ -68,9 +86,13 @@ def latest_inventory(store, product, category, subcategory):
     last = sel.sort_values(DATE_COL).iloc[-1]
     return int(last["Inventory_Level"]), last[DATE_COL].date()
 
-@st.cache_data
 def valid_combos():
     """Every Store / Category / Subcategory / Product combination that exists in the data (one row each)."""
+    return _valid_combos(_stamp(PROCESSED_FILE))
+
+
+@st.cache_data
+def _valid_combos(stamp):
     df = load_processed()
     return df[["Store_ID", "Product_Category", "Product_Subcategory", "Product_ID"]].drop_duplicates()
 
@@ -100,17 +122,29 @@ def latest_store_type(store, product, category, subcategory):
     return None if sel.empty else sel.sort_values(DATE_COL).iloc[-1]["Store_Type"]
 
 
-@st.cache_data
 def seasonal_profile():
-    """What the history says about each time of year: how often rows were holidays (per calendar day, smoothed over a week),
-    and the average footfall / marketing spend per month. Used to forecast future days one by one."""
-    df = load_processed()
+    """What the history says about each time of year, per calendar day: how often rows were holidays (smoothed over 3 days),
+    and the average footfall / marketing spend (smoothed over 7 days; per-month averages are kept as a fallback).
+    Used to forecast future days one by one."""
+    return _seasonal_profile(_stamp(PROCESSED_FILE))
+
+
+def _by_calendar_day(df, col, window):
+    """Mean of `col` for every month-day of the year, smoothed over `window` days (wrapping around the year end)."""
     md = df[DATE_COL].dt.strftime("%m-%d")
     days = pd.date_range("2024-01-01", "2024-12-31").strftime("%m-%d")        # a leap year, so 02-29 has a slot
-    p = df.groupby(md)["Holiday"].mean().reindex(days).interpolate().bfill().ffill()
-    wrapped = pd.concat([p.iloc[-3:], p, p.iloc[:3]])                          # wrap around the year end
-    smooth = wrapped.rolling(7, center=True).mean().iloc[3:-3]
+    p = df.groupby(md)[col].mean().reindex(days).interpolate().bfill().ffill()
+    pad = window // 2
+    wrapped = pd.concat([p.iloc[-pad:], p, p.iloc[:pad]])
+    return wrapped.rolling(window, center=True).mean().iloc[pad:-pad].to_dict()
+
+
+@st.cache_data
+def _seasonal_profile(stamp):
+    df = load_processed()
     month = df[DATE_COL].dt.month
-    return {"holiday_prob": smooth.to_dict(),
+    return {"holiday_prob": _by_calendar_day(df, "Holiday", 3),
+            "footfall_by_day": _by_calendar_day(df, "Customer_Footfall", 7),
+            "marketing_by_day": _by_calendar_day(df, "Marketing_Spend", 7),
             "footfall_by_month": df.groupby(month)["Customer_Footfall"].mean().to_dict(),
             "marketing_by_month": df.groupby(month)["Marketing_Spend"].mean().to_dict()}

@@ -9,7 +9,7 @@ from model.random_forest.random_forest_model import main as train_random_forest
 
 LINE = "─" * 45
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MODEL_KEYS = ["svr", "random_forest", "xgboost", "mlp"]      # names accepted by --skip-models (also the model folder names)
+MODEL_KEYS = ["svr", "random_forest", "xgboost", "mlp"] # names accepted by --skip-models 
 
 
 def _load_saved(key):

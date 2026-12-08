@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 
+from data_modeling import TEST_FRACTION   # the same share of latest dates that the train/test split holds out
+
 LINE = "─" * 45
 
 # ─────────────────────────────────────────────
@@ -37,6 +39,17 @@ REQUIRED_COLS = sorted(set(NUMERIC_COLS + TEXT_COLS + FLAG_COLS + [ID_COL, DATE_
 # ─────────────────────────────────────────────
 # 2. DATA CLEANING
 # ─────────────────────────────────────────────
+# Anything computed from the data (medians, most common values, outlier limits) uses only the training period, i.e. the
+# earliest dates before the test cut-off, so no information from the test period flows into the training data.
+# (Rows removed by cleaning can move the cut-off used by data_modeling by a few rows; the effect is negligible.)
+def _median(fit, everything):
+    return fit.median() if fit.notna().any() else everything.median()
+
+
+def _mode(fit, everything):
+    return fit.mode().iloc[0] if fit.notna().any() else everything.mode().iloc[0]
+
+
 def data_clean(df_load, outlier_action="report"):
 
     if outlier_action not in ("report", "cap"):
@@ -63,6 +76,10 @@ def data_clean(df_load, outlier_action="report"):
     if n_bad:
         print(f"{DATE_COL:<22}: {n_bad:,} unreadable dates -> set to missing")
     df_clean[DATE_COL] = dates
+    valid_dates = dates.dropna().sort_values()
+    if valid_dates.empty:
+        raise ValueError(f"No readable {DATE_COL} values to clean.")
+    cutoff = valid_dates.iloc[int(len(valid_dates) * (1 - TEST_FRACTION))]   # first test date; earlier rows = training period
     print("Numeric columns converted to numbers, Date converted to a date type.")
     print(LINE + "\n")
 
@@ -107,11 +124,12 @@ def data_clean(df_load, outlier_action="report"):
         all_empty = [col for col in NUMERIC_COLS + TEXT_COLS + FLAG_COLS if df_clean[col].isna().all()]
         if all_empty:
             raise ValueError(f"These columns have no values at all, so they cannot be filled: {all_empty}")
+        fit = df_clean[df_clean[DATE_COL] < cutoff]                  # training period only
         for col in NUMERIC_COLS:
-            df_clean[col] = df_clean[col].fillna(df_clean[col].median())
+            df_clean[col] = df_clean[col].fillna(_median(fit[col], df_clean[col]))
         for col in TEXT_COLS + FLAG_COLS:
-            df_clean[col] = df_clean[col].fillna(df_clean[col].mode().iloc[0])
-        print("Filled: numbers with the median, text and Yes/No columns with the most common value.")
+            df_clean[col] = df_clean[col].fillna(_mode(fit[col], df_clean[col]))
+        print("Filled: numbers with the median, text and Yes/No columns with the most common value (of the training period).")
     print(LINE + "\n")
 
     # 4. Check for duplicate rows
@@ -144,7 +162,8 @@ def data_clean(df_load, outlier_action="report"):
     n_found = 0
     for label, (mask, col) in checks.items():
         if mask.any():
-            df_clean.loc[mask, col] = df_clean.loc[~mask, col].median()
+            usable = ~mask & (df_clean[DATE_COL] < cutoff)              # valid rows of the training period
+            df_clean.loc[mask, col] = (df_clean.loc[usable, col] if usable.any() else df_clean.loc[~mask, col]).median()
             print(f"{label:<28}: {int(mask.sum()):,} rows -> replaced with the median")
             n_found += 1
     if n_found == 0:
@@ -164,13 +183,13 @@ def data_clean(df_load, outlier_action="report"):
     # 6. Check for outliers (IQR rule per product category)
     print(LINE)
     print("6. Outliers")
-    print(f"Rule   : below Q1 - 1.5 x IQR or above Q3 + 1.5 x IQR, judged within each {OUTLIER_GROUP}")
+    print(f"Rule   : below Q1 - 1.5 x IQR or above Q3 + 1.5 x IQR, judged within each {OUTLIER_GROUP} (quartiles from the training period)")
     print(f"Action : {outlier_action}")
     table = []
     for col in OUTLIER_COLS:
-        group = df_clean.groupby(OUTLIER_GROUP)[col]
-        q1 = group.transform(lambda s: s.quantile(0.25))
-        q3 = group.transform(lambda s: s.quantile(0.75))
+        quartiles = df_clean[df_clean[DATE_COL] < cutoff].groupby(OUTLIER_GROUP)[col].quantile([0.25, 0.75]).unstack()
+        q1 = df_clean[OUTLIER_GROUP].map(quartiles[0.25])           # a category with no training rows gets no limits
+        q3 = df_clean[OUTLIER_GROUP].map(quartiles[0.75])
         lower = (q1 - 1.5 * (q3 - q1)).clip(lower=0)
         upper = q3 + 1.5 * (q3 - q1)
         mask = (df_clean[col] < lower) | (df_clean[col] > upper)

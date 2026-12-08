@@ -12,16 +12,8 @@ from model.evaluation import (
     evaluate_model, compare_model_results, save_results, save_model, generate_model_plots
 )
 
-# Models, results and plots are saved in an "outputs" folder inside this model's folder.
-# Each model is saved once; the dashboard (src/frontend/config.py) loads the tuned file from here.
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
-# Hyperparameters to search. Defined once here: the dashboard (comparison.py) imports this same dict,
-# so the search space it displays can never drift from what was actually tuned.
-# Regularization comes from: max_depth, min_child_weight, gamma (limit the tree), subsample and
-# colsample_bytree (each tree sees only part of the data), reg_alpha and reg_lambda (L1 / L2 penalty
-# on the leaf values). Units_Sold is a count, so count:poisson is tried next to the normal squared
-# error objective.
 PARAM_GRID_XGB = {
     "n_estimators": [100, 300, 500],
     "max_depth": [3, 5, 7],

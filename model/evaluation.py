@@ -241,6 +241,18 @@ def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
     winner = names[0]
     w = all_results[winner]["tuned"]["test_metrics"]
     print(f"\nBest overall: {_label(winner)} (test {rank_by} {_fmt(rank_by, w[rank_by])}, R² {w['R²']:.4f})")
+
+    # The league table is ranked on the test set, so check that the winner is not just lucky on it:
+    # cross-validation on the training data is the fair way to choose, the test set is for the final score.
+    cv_scores = {n: all_results[n]["tuned"].get("cv", {}).get("cv_rmse_mean") for n in names}
+    if all(v is not None for v in cv_scores.values()):
+        cv_best = min(cv_scores, key=cv_scores.get)
+        if cv_best == winner:
+            print(f"Selection check: {_label(winner)} also has the lowest cross-validation RMSE ({cv_scores[winner]:.3f}), "
+                  "so the choice does not depend on the test set alone.")
+        else:
+            print(f"Selection check: the lowest cross-validation RMSE is {_label(cv_best)} ({cv_scores[cv_best]:.3f}), not "
+                  f"{_label(winner)} ({cv_scores[winner]:.3f}). The test-set ranking may be partly luck, so report both.")
     print("═" * 100 + "\n")
 
     # Numeric table (default + tuned, train + test) for saving

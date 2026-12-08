@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from .config import VARIANTS
+from .config import CV_FOLDS, VARIANTS
 from model.evaluation import METRIC_ORDER as METRICS, LOWER_IS_BETTER, METRIC_FORMAT   # defined once, in the model code
 
 # R² is higher-is-better, Bias is best closest to 0; MAPE / WAPE are already in percent
@@ -78,6 +78,17 @@ def rank_table(df):
     return pd.concat(parts, ignore_index=True)
 
 
+def _noise_pct(row):
+    """Rough standard error of a model's cross-validation RMSE, in % (fold-to-fold spread / sqrt(folds)).
+    Differences smaller than this cannot be told apart from chance."""
+    std, mean = row.get("CV std", np.nan), row.get("CV RMSE", np.nan)
+    return float(std) / float(mean) * 100 / np.sqrt(CV_FOLDS) if mean and mean == mean and std == std else 0.0
+
+
+def _verdict(change, noise):
+    return "Within noise" if abs(change) < noise else "Better" if change < 0 else "Worse"
+
+
 def tuning_effect(df):
     """Change in test RMSE (%) from tuning, per algorithm that has both a default and a tuned model."""
     rows = []
@@ -85,7 +96,9 @@ def tuning_effect(df):
         d, t = g[g["Version"] == "Default"], g[g["Version"] == "Tuned"]
         if len(d) and len(t):
             d0, t0 = float(d["RMSE"].iloc[0]), float(t["RMSE"].iloc[0])
-            rows.append({"Model": family, "Default RMSE": d0, "Tuned RMSE": t0, "Change": (t0 - d0) / d0 * 100})
+            change, noise = (t0 - d0) / d0 * 100, max(_noise_pct(d.iloc[0]), _noise_pct(t.iloc[0]))
+            rows.append({"Model": family, "Default RMSE": d0, "Tuned RMSE": t0, "Change": change, "Noise": noise,
+                         "Verdict": _verdict(change, noise)})
     return pd.DataFrame(rows)
 
 
@@ -95,9 +108,13 @@ def baseline_check(df, baseline_family="Linear Regression"):
     if base.empty:
         return pd.DataFrame()
     b = float(base["RMSE"].iloc[0])
-    rows = [{"Variant": r["Variant"], "Model": r["Model"], "Version": r["Version"], "RMSE": float(r["RMSE"]),
-             "Baseline RMSE": b, "Change": (float(r["RMSE"]) - b) / b * 100, "Beats baseline": bool(r["RMSE"] < b)}
-            for _, r in df[df["Model"] != baseline_family].iterrows()]
+    base_noise = _noise_pct(base.iloc[0])
+    rows = []
+    for _, r in df[df["Model"] != baseline_family].iterrows():
+        change, noise = (float(r["RMSE"]) - b) / b * 100, max(_noise_pct(r), base_noise)
+        rows.append({"Variant": r["Variant"], "Model": r["Model"], "Version": r["Version"], "RMSE": float(r["RMSE"]),
+                     "Baseline RMSE": b, "Change": change, "Beats baseline": bool(r["RMSE"] < b),
+                     "Noise": noise, "Verdict": _verdict(change, noise)})
     return pd.DataFrame(rows)
 
 

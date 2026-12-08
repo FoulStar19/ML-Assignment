@@ -98,3 +98,19 @@ def latest_store_type(store, product, category, subcategory):
     sel = df[(df["Store_ID"] == store) & (df["Product_ID"] == product)
              & (df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
     return None if sel.empty else sel.sort_values(DATE_COL).iloc[-1]["Store_Type"]
+
+
+@st.cache_data
+def seasonal_profile():
+    """What the history says about each time of year: how often rows were holidays (per calendar day, smoothed over a week),
+    and the average footfall / marketing spend per month. Used to forecast future days one by one."""
+    df = load_processed()
+    md = df[DATE_COL].dt.strftime("%m-%d")
+    days = pd.date_range("2024-01-01", "2024-12-31").strftime("%m-%d")        # a leap year, so 02-29 has a slot
+    p = df.groupby(md)["Holiday"].mean().reindex(days).interpolate().bfill().ffill()
+    wrapped = pd.concat([p.iloc[-3:], p, p.iloc[:3]])                          # wrap around the year end
+    smooth = wrapped.rolling(7, center=True).mean().iloc[3:-3]
+    month = df[DATE_COL].dt.month
+    return {"holiday_prob": smooth.to_dict(),
+            "footfall_by_month": df.groupby(month)["Customer_Footfall"].mean().to_dict(),
+            "marketing_by_month": df.groupby(month)["Marketing_Spend"].mean().to_dict()}

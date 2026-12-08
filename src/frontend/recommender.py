@@ -55,50 +55,6 @@ def label(status: str) -> str:
 
 
 # ─────────────────────────────────────────────
-# How good are the recommendations? (backtest on the held-out test rows)
-# ─────────────────────────────────────────────
-def evaluate_recommendations(actual, pred, inventory, rules: Rules) -> dict:
-    """Compare the status recommended from the predicted demand with the status that the actual sales would have given.
-
-    The "right" status uses the same rules and the same stock, but the units that really sold (hindsight), so this
-    measures how much forecast error costs in recommendations. Returns a dict with:
-      n, accuracy, majority_label / majority_baseline (accuracy of always saying the most common status),
-      confusion (rows = right status, columns = recommended status), per_class (precision / recall / F1 in %),
-      units (replenish units recommended vs needed in hindsight, and recommended where none was needed).
-    """
-    actual = np.asarray(actual, dtype=float)
-    pred = np.asarray(pred, dtype=float)
-    inv = np.asarray(inventory, dtype=float)
-    truth, made = assess(actual, inv, rules), assess(pred, inv, rules)
-    right, said = truth["Status"].to_numpy(), made["Status"].to_numpy()
-    order = [UNDER, OVER, OK]
-
-    confusion = pd.DataFrame([[int(((right == a) & (said == p)).sum()) for p in order] for a in order], index=order, columns=order)
-    confusion.index.name, confusion.columns.name = "Right status", "Recommended status"
-
-    def ratio(num, den):                                  # in %, empty if there is nothing to divide by
-        return num / den * 100 if den else np.nan
-    rows = []
-    for s in order:
-        tp = int(confusion.loc[s, s])
-        precision, recall = ratio(tp, int(confusion[s].sum())), ratio(tp, int(confusion.loc[s].sum()))
-        f1 = 2 * precision * recall / (precision + recall) if precision == precision and recall == recall and precision + recall else np.nan
-        rows.append({"Status": s, "Right records": int(confusion.loc[s].sum()), "Recommended records": int(confusion[s].sum()),
-                     "Precision": precision, "Recall": recall, "F1": f1})
-    per_class = pd.DataFrame(rows).set_index("Status")
-
-    counts = pd.Series(right).value_counts()
-    needed = right == UNDER
-    units = {"needed": int(truth["Order_Qty"].to_numpy()[needed].sum()),
-             "recommended_where_needed": int(made["Order_Qty"].to_numpy()[needed].sum()),
-             "recommended_where_not_needed": int(made["Order_Qty"].to_numpy()[~needed].sum())}
-    return {"n": len(right), "accuracy": float((right == said).mean()) if len(right) else np.nan,
-            "majority_label": counts.index[0] if len(counts) else "-",
-            "majority_baseline": float(counts.iloc[0] / len(right)) if len(right) else np.nan,
-            "confusion": confusion, "per_class": per_class, "units": units}
-
-
-# ─────────────────────────────────────────────
 # Promotion advice for overstocked items (added; assess() above is unchanged)
 # ─────────────────────────────────────────────
 @dataclass
@@ -182,3 +138,65 @@ def plan_replenishment(pred, inventory, rules: Rules, lead_time_days) -> Repleni
     projection = pd.DataFrame({"Day": t, "Stock": np.round(np.maximum(stock, 0), 1)})
     return ReplenishPlan(round(days_to_limit, 1), order_day, arrival_day, order_now, inv - p * arrival_day < 0,
                          int(round(stock_at_arrival)), order_qty, p * rules.understock_days, projection)
+
+
+def plan_replenishment_daily(daily_pred, inventory, rules: Rules, lead_time_days) -> ReplenishPlan:
+    """Same plan as plan_replenishment, but with a forecast for every day instead of one flat daily figure.
+
+    `daily_pred[t]` = predicted units on day t (day 0 = the scenario date). The understocking limit on day t is the stock
+    that would cover the next `understock_days` days of forecast demand, so it moves with the forecast.
+    The order is placed `lead_time_days` before the stock reaches that limit, and its size restores `target_days`
+    of forecast cover on arrival. Beyond the forecast the last 30 days are repeated.
+    """
+    d = np.maximum(np.asarray(daily_pred, dtype=float), 0.5)                      # 0.5 floor as in assess()
+    inv, lead = float(inventory), int(lead_time_days)
+    U, T, n = int(rules.understock_days), int(rules.target_days), len(d)
+    horizon = n + 365
+    ext = np.concatenate([d, np.full(horizon + U + T + lead + 1 - n, d[-30:].mean())])
+    cum = np.concatenate([[0.0], np.cumsum(ext)])                                  # cum[t] = units sold in days 0..t-1
+    t_all = np.arange(horizon)
+    need = cum[t_all + U] - cum[t_all]                                             # stock that covers the next U days
+    stock = inv - cum[t_all]
+    hit = np.flatnonzero(stock <= need)
+    limit_day = max(int(hit[0]) - 1, 0) if hit.size else horizon - 1      # last whole day before the limit is crossed (as the flat plan rounds down)
+
+    days_to_order = limit_day - lead
+    order_now = days_to_order <= 0
+    order_day = 0 if order_now else int(days_to_order)
+    arrival_day = order_day + lead
+    stock_at_arrival = max(inv - cum[arrival_day], 0.0)
+    order_qty = int(np.ceil(max(cum[arrival_day + T] - cum[arrival_day] - stock_at_arrival, 0)))
+
+    t = np.arange(min(max(arrival_day + 10, 14), horizon - 1) + 1)
+    after = stock_at_arrival + order_qty - (cum[t] - cum[arrival_day])
+    level = np.where(t < arrival_day, inv - cum[t], after)
+    projection = pd.DataFrame({"Day": t, "Stock": np.round(np.maximum(level, 0), 1),
+                               "Limit": np.round(cum[t + U] - cum[t], 1)})
+    return ReplenishPlan(float(limit_day), order_day, arrival_day, order_now, inv - cum[arrival_day] < 0,
+                         int(round(stock_at_arrival)), order_qty, float(need[limit_day]), projection)
+
+
+# ─────────────────────────────────────────────
+# Uncertainty of the replenishment plan (a range instead of one exact date)
+# ─────────────────────────────────────────────
+Z80 = 1.28     # an 80% range: 10% of the time demand is above it, 10% below
+
+
+def add_uncertainty(projection: pd.DataFrame, sigma, z=Z80) -> pd.DataFrame:
+    """Add Low / High stock columns. Each day's forecast is off by about `sigma` units (the model's test RMSE); if the
+    errors of different days are independent they add up as sigma x sqrt(days), so the band widens with time."""
+    band = z * float(sigma) * np.sqrt(projection["Day"].to_numpy(dtype=float))
+    out = projection.copy()
+    out["Low"] = np.round(np.maximum(out["Stock"] - band, 0), 1)
+    out["High"] = np.round(out["Stock"] + band, 1)
+    return out
+
+
+def order_window(daily_pred, inventory, rules: Rules, lead_time_days, sigma, z=Z80):
+    """(earliest, latest) day to place the order if demand turns out higher / lower than forecast (same 80% range)."""
+    d = np.asarray(daily_pred, dtype=float)
+    t = np.arange(len(d))
+    step = z * float(sigma) * (np.sqrt(t + 1) - np.sqrt(t))        # extra demand on day t so the running total moves by z x sigma x sqrt(days)
+    early = plan_replenishment_daily(d + step, inventory, rules, lead_time_days).order_day
+    late = plan_replenishment_daily(np.maximum(d - step, 0.5), inventory, rules, lead_time_days).order_day
+    return int(min(early, late)), int(max(early, late))

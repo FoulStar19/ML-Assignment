@@ -8,12 +8,12 @@ LINE = "─" * 45
 # ─────────────────────────────────────────────
 DATE_COL = "Date"
 TARGET = "Units_Sold"
-FLAG_COLS = ["Promotion", "Holiday"] # already 1/0 after data_clean
+FLAG_COLS = ["Promotion", "Holiday"]                                                            # already 1/0 after data_clean
 NUM_COLS = ["Month", "Unit_Price", "Discount_Percent", "Marketing_Spend", "Customer_Footfall",
-            "Log_Effective_Price", "Price_Gap"] # the last two are created in step 2 below
+            "Log_Effective_Price", "Price_Gap"]                                                 # the last two are created in step 2 below
 CAT_COLS = ["Product_Category", "Product_Subcategory", "Weather_Condition", "Store_Type"]
-STOCK_COLS = ["Transaction_ID", "Store_ID", "Product_ID", "Inventory_Level"] # not model features, used by the recommender system
-COMPETITOR_COL = "Competitor_Price" # only used to build Price_Gap, it is not kept
+STOCK_COLS = ["Transaction_ID", "Store_ID", "Product_ID", "Inventory_Level"]                    # not model features, used by the recommender system
+COMPETITOR_COL = "Competitor_Price"                                                             # only used to build Price_Gap, it is not kept
 
 
 # ─────────────────────────────────────────────

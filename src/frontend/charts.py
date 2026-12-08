@@ -50,11 +50,13 @@ def status_share(df, field):
 
 
 def status_over_time(df):
-    """Records per day split by status (long table: Date, Status, Rows)."""
+    """Share of records per week split by status (long table: Date, Status, Rows; every week has a row for every status,
+    0 where there were none, so the areas do not slope across gaps)."""
     return (alt.Chart(df).mark_area(opacity=0.85)
-            .encode(x=alt.X("Date:T", title=None), y=alt.Y("Rows:Q", title="Records per day"),
+            .encode(x=alt.X("Date:T", title=None),
+                    y=alt.Y("Rows:Q", stack="normalize", title="Share of records in the week", axis=alt.Axis(format="%")),
                     color=alt.Color("Status:N", scale=STATUS_SCALE, legend=alt.Legend(orient="bottom", title=None)),
-                    tooltip=[alt.Tooltip("Date:T", format="%d %b %Y"), "Status", "Rows"])
+                    tooltip=[alt.Tooltip("Date:T", title="Week starting", format="%d %b %Y"), "Status", alt.Tooltip("Rows:Q", title="Records")])
             .properties(height=260))
 
 
@@ -81,7 +83,7 @@ def stock_vs_demand(inventory, pred, rules):
 
 def what_if_line(df, xcol, xtitle):
     return (alt.Chart(df).mark_line(point=True, color="#1f77b4")
-            .encode(x=alt.X(f"{xcol}:Q", title=xtitle), y=alt.Y("Predicted:Q", title="Predicted units", scale=alt.Scale(zero=False)),
+            .encode(x=alt.X(f"{xcol}:Q", title=xtitle), y=alt.Y("Predicted:Q", title="Predicted units", scale=alt.Scale(zero=True)),
                     tooltip=[xcol, alt.Tooltip("Predicted:Q", format=".1f")])
             .properties(height=200))
 
@@ -112,10 +114,11 @@ def residual_hist(actual, pred):
             .properties(height=300))
 
 
-def bar_h(df, label, value, title, color="#6c8ebf"):
+def bar_h(df, label, value, title, color="#6c8ebf", fmt=".3f", extra=()):
+    """Horizontal bars; `extra` = more columns to show in the tooltip (for example the number of records)."""
     return (alt.Chart(df).mark_bar(color=color, cornerRadiusEnd=4)
             .encode(y=alt.Y(f"{label}:N", sort="-x", title=None), x=alt.X(f"{value}:Q", title=title),
-                    tooltip=[label, alt.Tooltip(f"{value}:Q", format=".3f")])
+                    tooltip=[label, alt.Tooltip(f"{value}:Q", format=fmt)] + list(extra))
             .properties(height=max(120, 26 * len(df))))
 
 
@@ -124,7 +127,7 @@ def promo_cover_curve(options, rules):
     d = options.copy()
     d["Pick"] = d["Recommended"].map({True: "Recommended", False: "Other"})
     x = alt.X("Discount:Q", title="Discount %", axis=alt.Axis(values=list(d["Discount"])))
-    y = alt.Y("Cover_Days:Q", title="Days of cover", scale=alt.Scale(zero=False))
+    y = alt.Y("Cover_Days:Q", title="Days of cover", scale=alt.Scale(zero=True))
     line = alt.Chart(d).mark_line(color="#9aa5b1").encode(x=x, y=y)
     pts = (alt.Chart(d).mark_circle(size=110)
            .encode(x=x, y=y,
@@ -138,21 +141,43 @@ def promo_cover_curve(options, rules):
     return (line + pts + rules_).properties(height=220)
 
 
-def replenish_timeline(proj, limit_units, order_date, arrival_date):
-    """Expected stock over time (with the delivery), the understocking level and the order / arrival dates."""
-    line = (alt.Chart(proj).mark_line(color="#1f77b4", interpolate="step-after")
-            .encode(x=alt.X("Date:T", title=None), y=alt.Y("Stock:Q", title="Units in stock"),
-                    tooltip=[alt.Tooltip("Date:T", format="%d %b %Y"), alt.Tooltip("Stock:Q", format=".0f")]))
-    limit = (alt.Chart(pd.DataFrame({"y": [limit_units], "Line": ["Understocking level"]}))
-             .mark_rule(strokeDash=[5, 4], size=2)
-             .encode(y="y:Q", color=alt.Color("Line:N", scale=alt.Scale(domain=["Understocking level"], range=["#d62728"]),
+def replenish_timeline(proj, limit_units, order_date, arrival_date, order_range=None):
+    """Expected stock with a shaded likely range, the delivery jump, the understocking level and the order window.
+
+    `proj` needs Date and Stock; if it also has Low / High the likely range is shaded. `order_range` = (earliest, latest)
+    dates for placing the order; it is drawn as a band instead of one exact line."""
+    proj = proj.assign(Segment=proj["Date"] >= pd.Timestamp(arrival_date))      # the delivery is a jump, so draw before / after separately
+    x = alt.X("Date:T", title=None)
+    layers = []
+    if "Low" in proj.columns:
+        layers.append(alt.Chart(proj).mark_area(color="#1f77b4", opacity=0.18)
+                      .encode(x=x, y=alt.Y("Low:Q", title="Units in stock"), y2="High:Q", detail="Segment:N"))
+    layers.append(alt.Chart(proj).mark_line(color="#1f77b4", strokeWidth=2.5)
+                  .encode(x=x, y=alt.Y("Stock:Q", title="Units in stock"), detail="Segment:N",
+                          tooltip=[alt.Tooltip("Date:T", format="%d %b %Y"), alt.Tooltip("Stock:Q", title="Expected stock", format=".0f")]
+                                  + ([alt.Tooltip("Low:Q", title="Likely low", format=".0f"), alt.Tooltip("High:Q", title="Likely high", format=".0f")]
+                                     if "Low" in proj.columns else [])))
+    legend_color = alt.Color("Line:N", scale=alt.Scale(domain=["Understocking level"], range=["#d62728"]),
+                             legend=alt.Legend(orient="bottom", title=None))
+    if "Limit" in proj.columns:       # day-by-day forecast: the level moves with the forecast demand
+        layers.append(alt.Chart(proj.assign(Line="Understocking level")).mark_line(strokeDash=[5, 4], size=2)
+                      .encode(x="Date:T", y="Limit:Q", color=legend_color))
+    else:
+        layers.append(alt.Chart(pd.DataFrame({"y": [limit_units], "Line": ["Understocking level"]}))
+                      .mark_rule(strokeDash=[5, 4], size=2).encode(y="y:Q", color=legend_color))
+    if order_range is not None and order_range[0] != order_range[1]:
+        win = pd.DataFrame({"start": [pd.Timestamp(order_range[0])], "end": [pd.Timestamp(order_range[1]) + pd.Timedelta(days=1)],
+                            "Window": ["Likely order window"]})
+        layers.append(alt.Chart(win).mark_rect(opacity=0.25)
+                      .encode(x="start:T", x2="end:T",
+                              color=alt.Color("Window:N", scale=alt.Scale(domain=["Likely order window"], range=["#ff7f0e"]),
                                               legend=alt.Legend(orient="bottom", title=None))))
-    events = pd.DataFrame({"Date": [pd.Timestamp(order_date), pd.Timestamp(arrival_date)], "Event": ["Place order", "Delivery arrives"]})
-    marks = (alt.Chart(events).mark_rule(size=2)
-             .encode(x="Date:T", color=alt.Color("Event:N", scale=alt.Scale(domain=["Place order", "Delivery arrives"], range=["#ff7f0e", "#2ca02c"]),
-                                                 legend=alt.Legend(orient="bottom", title=None)),
-                     tooltip=["Event", alt.Tooltip("Date:T", format="%d %b %Y")]))
-    return (line + limit + marks).resolve_scale(color="independent").properties(height=220)
+    events = pd.DataFrame({"Date": [pd.Timestamp(order_date), pd.Timestamp(arrival_date)], "Event": ["Expected order", "Expected delivery"]})
+    layers.append(alt.Chart(events).mark_rule(size=2, strokeDash=[2, 3])
+                  .encode(x="Date:T", color=alt.Color("Event:N", scale=alt.Scale(domain=["Expected order", "Expected delivery"], range=["#ff7f0e", "#2ca02c"]),
+                                                      legend=alt.Legend(orient="bottom", title=None)),
+                          tooltip=["Event", alt.Tooltip("Date:T", format="%d %b %Y")]))
+    return alt.layer(*layers).resolve_scale(color="independent").properties(height=240)
 
 
 
@@ -209,13 +234,15 @@ def train_vs_test_r2(df, height=None):
 
 
 def tuning_effect(df, height=None):
-    """Change in test RMSE (%) after tuning, one bar per model (green = tuning helped)."""
+    """Change in test RMSE (%) after tuning, one bar per model (green = tuning helped, grey = within the noise of the cross-validation)."""
     d = df.copy()
     d["Pos"] = d["Change"].clip(lower=0)
     y = alt.Y("Model:N", sort="x", title=None)
     bars = (alt.Chart(d).mark_bar(cornerRadiusEnd=4)
             .encode(y=y, x=alt.X("Change:Q", title="Change in test RMSE after tuning (%)"),
-                    color=alt.condition("datum.Change < 0", alt.value("#2ca02c"), alt.value("#d62728")),
+                    color=(alt.Color("Verdict:N", scale=alt.Scale(domain=["Better", "Worse", "Within noise"], range=["#2ca02c", "#d62728", "#b0b7c0"]),
+                                  legend=alt.Legend(orient="bottom", title=None)) if "Verdict" in d.columns
+                           else alt.condition("datum.Change < 0", alt.value("#2ca02c"), alt.value("#d62728"))),
                     tooltip=["Model", alt.Tooltip("Default RMSE:Q", format=".3f"), alt.Tooltip("Tuned RMSE:Q", format=".3f"),
                              alt.Tooltip("Change:Q", format="+.1f")]))
     labels = (alt.Chart(d).mark_text(align="left", baseline="middle", dx=5, fontSize=11)
@@ -225,13 +252,15 @@ def tuning_effect(df, height=None):
 
 
 def baseline_change(df, height=None):
-    """Change in test RMSE (%) of every model vs the Linear Regression baseline (green = better than the baseline)."""
+    """Change in test RMSE (%) of every model vs the Linear Regression baseline (green = better, red = worse, grey = within the noise)."""
     d = df.copy()
     d["Pos"] = d["Change"].clip(lower=0)
     y = alt.Y("Variant:N", sort="x", title=None, axis=alt.Axis(labelLimit=240))
     bars = (alt.Chart(d).mark_bar(cornerRadiusEnd=4)
             .encode(y=y, x=alt.X("Change:Q", title="Change in test RMSE vs the baseline (%)"),
-                    color=alt.condition("datum.Change < 0", alt.value("#2ca02c"), alt.value("#d62728")),
+                    color=(alt.Color("Verdict:N", scale=alt.Scale(domain=["Better", "Worse", "Within noise"], range=["#2ca02c", "#d62728", "#b0b7c0"]),
+                                  legend=alt.Legend(orient="bottom", title=None)) if "Verdict" in d.columns
+                           else alt.condition("datum.Change < 0", alt.value("#2ca02c"), alt.value("#d62728"))),
                     tooltip=["Variant", alt.Tooltip("Baseline RMSE:Q", format=".3f"), alt.Tooltip("RMSE:Q", format=".3f"),
                              alt.Tooltip("Change:Q", format="+.1f")]))
     labels = (alt.Chart(d).mark_text(align="left", baseline="middle", dx=5, fontSize=11)
@@ -262,9 +291,10 @@ def residual_scatter(pred, resid):
 
 
 def calibration(df):
-    """Average actual vs predicted units for 10 equal-sized groups of records, from lowest to highest actual sales."""
+    """Average actual vs predicted units for 10 equal-sized groups of records, from lowest to highest PREDICTED sales.
+    (Grouping by actual sales would always make the predicted line look flatter, even for a well calibrated model.)"""
     return (alt.Chart(df).mark_line(point=True)
-            .encode(x=alt.X("Decile:O", title="Actual sales group (1 = lowest, 10 = highest)", axis=alt.Axis(labelAngle=0)),
+            .encode(x=alt.X("Decile:O", title="Predicted sales group (1 = lowest, 10 = highest)", axis=alt.Axis(labelAngle=0)),
                     y=alt.Y("Units:Q", title="Average units sold"),
                     color=alt.Color("Series:N", scale=SERIES_SCALE, legend=alt.Legend(orient="bottom", title=None)),
                     tooltip=["Decile", "Series", alt.Tooltip("Units:Q", format=".1f")])
@@ -282,22 +312,11 @@ def daily_trend(df):
 
 
 def monthly_error(df):
-    """MAE per calendar month of the test period (table: Month as text, MAE)."""
-    return (alt.Chart(df).mark_bar(color="#6c8ebf", cornerRadiusEnd=4)
+    """WAPE (error as % of sales) per calendar month of the test period (table: Month as text, WAPE, MAE, Records, Days).
+    Months with fewer than 25 days of data (the first and last of the period) are drawn lighter."""
+    return (alt.Chart(df).mark_bar(cornerRadiusEnd=4)
             .encode(x=alt.X("Month:N", sort=None, title=None, axis=alt.Axis(labelAngle=-45)),
-                    y=alt.Y("MAE:Q", title="MAE (units)"),
-                    tooltip=["Month", alt.Tooltip("MAE:Q", format=".2f"), "Records"])
+                    y=alt.Y("WAPE:Q", title="WAPE (% of sales)"),
+                    color=alt.condition("datum.Days < 25", alt.value("#c5d0e6"), alt.value("#6c8ebf")),
+                    tooltip=["Month", alt.Tooltip("WAPE:Q", format=".1f"), alt.Tooltip("MAE:Q", format=".2f"), "Records", "Days"])
             .properties(height=240))
-
-
-def confusion_matrix(conf):
-    """Heat map of a status confusion matrix (rows = right status, columns = recommended status)."""
-    order = list(conf.index)
-    d = conf.rename_axis("Right", axis=0).rename_axis("Recommended", axis=1).stack().rename("Records").reset_index()
-    base = alt.Chart(d).encode(x=alt.X("Recommended:N", sort=order, title="Recommended from the forecast"),
-                               y=alt.Y("Right:N", sort=order, title="Right status (from actual sales)"))
-    heat = base.mark_rect().encode(color=alt.Color("Records:Q", legend=None, scale=alt.Scale(scheme="blues")))
-    text = base.mark_text(fontSize=13).encode(
-        text=alt.Text("Records:Q", format=","),
-        color=alt.condition(alt.datum.Records > float(d["Records"].max()) * 0.5, alt.value("white"), alt.value("black")))
-    return (heat + text).properties(height=220)

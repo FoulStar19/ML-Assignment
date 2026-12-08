@@ -6,11 +6,12 @@ Graphs use the saved model files, scored on the held-out test rows.
 import inspect
 from math import prod
 
+import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-from . import charts, predictor, recommender as rec, results
+from . import charts, predictor, results
 from .charts import cards
 from .config import CV_FOLDS, DATE_COL, FEATURES, N_ITER, TEST_FILE, VARIANTS
 # The grids below are imported from the model scripts, so what is shown is exactly what was searched
@@ -131,9 +132,7 @@ def show_image(path, caption=None):
 # ─────────────────────────────────────────────
 # Entry point
 # ─────────────────────────────────────────────
-def comparison_tab(meta, X, y, rules=None):
-    """`rules` = the inventory rules of the sidebar (used by the recommendation backtest); defaults if not given."""
-    rules = rules or rec.Rules()
+def comparison_tab(meta, X, y):
     scores, missing = results.load_scores()
     if scores.empty:
         st.info("No saved model results found yet. Train the models first:")
@@ -149,7 +148,7 @@ def comparison_tab(meta, X, y, rules=None):
 
     _scores_section(scores)
     st.divider()
-    _detail_section(scores, meta, X, y, rules)
+    _detail_section(scores, meta, X, y)
 
 
 # ─────────────────────────────────────────────
@@ -226,11 +225,11 @@ def _scores_section(scores):
             st.caption("Needs both the default and the tuned version of a model.")
         else:
             st.altair_chart(charts.tuning_effect(effect, height=h), **STRETCH)
-            st.caption("Negative = the tuned model has a lower error than the default one.")
+            st.caption("Negative = the tuned model has a lower error than the default one. Grey = the change is smaller than the noise of the cross-validation, so it is not a clear win or loss.")
     with right:
         st.markdown("**Scorecard: rank on every metric**")
         st.altair_chart(charts.rank_heatmap(results.rank_table(view), list(view["Variant"]), results.METRICS, height=h), **STRETCH)
-        st.caption("1 = best among the models shown (green).")
+        st.caption("1 = best among the models shown (green). Ranks ignore how big the gaps are, so check the table for the real differences.")
 
     st.markdown("**Beating the baseline? (test RMSE vs Linear Regression)**")
     check = results.baseline_check(scores)
@@ -240,7 +239,7 @@ def _scores_section(scores):
         st.caption("Needs the Linear Regression baseline results.")
     else:
         st.altair_chart(charts.baseline_change(check, height=charts._chart_height(len(check))), **STRETCH)
-        st.caption("Negative (green) = lower error than the baseline. Red = no better than plain Linear Regression.")
+        st.caption("Negative (green) = lower error than the baseline, red = higher. Grey = within the fold-to-fold noise of the cross-validation, so it is not a clear difference.")
 
 
 # ─────────────────────────────────────────────
@@ -270,7 +269,7 @@ def _importance(name, model_mtime, data_stamp, _X, _y):
     return _grouped_importance(predictor.get_variant(spec), _X, _y)
 
 
-def _detail_section(scores, meta, X, y, rules):
+def _detail_section(scores, meta, X, y):
     st.subheader("Model details")
     st.caption("Starts on the best model. Pick another model or version to see its graphs and tuning parameters.")
 
@@ -304,8 +303,8 @@ def _detail_section(scores, meta, X, y, rules):
     actual = y.to_numpy(float)
     sample = np.random.default_rng(0).choice(len(actual), min(3000, len(actual)), replace=False)
 
-    t1, t2, t3, t4, t5, t6 = st.tabs(["📈 Predictions", "🧭 Over time & segments", "🧠 Feature importance",
-                                      "⚙️ Tuning parameters", "📉 Training curves", "🎯 Recommendation accuracy"])
+    t1, t2, t3, t4, t5 = st.tabs(["📈 Predictions", "🧭 Over time & segments", "🧠 Feature importance",
+                                  "⚙️ Tuning parameters", "📉 Training curves"])
     with t1:
         _predictions_tab(actual, pred, sample)
     with t2:
@@ -320,57 +319,6 @@ def _detail_section(scores, meta, X, y, rules):
         _tuning_tab(family, spec, scores)
     with t5:
         _curves_tab(family)
-    with t6:
-        _recommendation_tab(spec, meta, actual, pred, rules, X, stamp, [v for v in variants])
-
-
-def _recommendation_tab(spec, meta, actual, pred, rules, X, stamp, variants):
-    """Backtest of the stock recommendations: status from the forecast vs the status the actual sales would have given."""
-    inventory = meta["Inventory_Level"].to_numpy(float)
-    ev = rec.evaluate_recommendations(actual, pred, inventory, rules)
-    pc, units = ev["per_class"], ev["units"]
-    under = pc.loc[rec.UNDER]
-    st.markdown(f"**How good are the stock recommendations of {spec.name}?**")
-    st.caption("Every test record gets a status twice, with the same stock and the same rules (see the sidebar): once from the "
-               "predicted demand (what the dashboard recommends) and once from the units that really sold (the right answer, "
-               "known only afterwards). Real sales of a single day are noisy, so even a good forecast cannot match every record.")
-
-    def pct(v):
-        return "n/a" if v != v else f"{v:.1f}%"
-    cards([("Status accuracy", f"{ev['accuracy']:.1%}",
-            f"always saying '{ev['majority_label']}' would score {ev['majority_baseline']:.1%}"),
-           ("Understocking found (recall)", pct(under["Recall"]),
-            f"of {int(under['Right records']):,} records that really were understocked"),
-           ("Understocking alerts correct (precision)", pct(under["Precision"]),
-            f"of {int(under['Recommended records']):,} understocking alerts"),
-           ("Units to replenish", f"{units['recommended_where_needed']:,}",
-            f"{units['needed']:,} were needed; {units['recommended_where_not_needed']:,} more were advised where none was needed")])
-
-    a, b = st.columns([1, 1.3])
-    with a:
-        st.markdown("**Recommended vs right status**")
-        st.altair_chart(charts.confusion_matrix(ev["confusion"]), **STRETCH)
-        st.caption("Rows: right status. Columns: what the forecast recommended. The diagonal is correct.")
-    with b:
-        st.markdown("**By status**")
-        st.dataframe(pc.reset_index(), hide_index=True, **STRETCH, column_config={
-            "Precision": st.column_config.NumberColumn("Precision (%)", format="%.1f"),
-            "Recall": st.column_config.NumberColumn("Recall (%)", format="%.1f"),
-            "F1": st.column_config.NumberColumn("F1 (%)", format="%.1f")})
-        st.caption("Precision: how many of the advice given for a status was right. Recall: how many of the records that "
-                   "really had that status were found. Missing an understocked item (low recall) is the costly mistake.")
-
-    if st.checkbox("Compare the recommendation accuracy of every model (scores all models on the test period)"):
-        rows = []
-        for v in variants:
-            e = rec.evaluate_recommendations(actual, predictor.predict_variant(v, X, stamp), inventory, rules)
-            u = e["per_class"].loc[rec.UNDER]
-            rows.append({"Model": v.name, "Status accuracy (%)": e["accuracy"] * 100,
-                         "Understocking recall (%)": u["Recall"], "Understocking precision (%)": u["Precision"]})
-        table = pd.DataFrame(rows).sort_values("Status accuracy (%)", ascending=False)
-        st.dataframe(table, hide_index=True, **STRETCH, column_config={
-            c: st.column_config.NumberColumn(format="%.1f") for c in table.columns if c != "Model"})
-
 
 def _summary_cards(row, default_row):
     items = [("RMSE", "{:.3f}", True), ("MAE", "{:.3f}", True), ("R²", "{:.4f}", False), ("WAPE", "{:.2f}%", True), ("Bias", "{:+.3f}", None)]
@@ -400,45 +348,60 @@ def _predictions_tab(actual, pred, sample):
     a.altair_chart(charts.residual_scatter(pred[sample], pred[sample] - actual[sample]), **STRETCH)
     a.caption("A visible pattern (not a flat cloud around 0) means the model misses something systematic.")
     d = pd.DataFrame({"Actual": actual, "Predicted": pred})
-    d["Decile"] = pd.qcut(d["Actual"].rank(method="first"), 10, labels=False) + 1
+    d["Decile"] = pd.qcut(d["Predicted"].rank(method="first"), 10, labels=False) + 1      # grouped by what the model predicted
     calib = d.groupby("Decile")[["Actual", "Predicted"]].mean().reset_index().melt("Decile", var_name="Series", value_name="Units")
-    b.markdown("**Average prediction by sales level**")
+    b.markdown("**Calibration: average actual vs predicted by predicted sales level**")
     b.altair_chart(charts.calibration(calib), **STRETCH)
-    b.caption("If the predicted line is flatter than the actual line, the model under-predicts big sales and over-predicts small ones.")
+    b.caption("Records are grouped by what the model predicted. Lines on top of each other = well calibrated; a gap means the model is too high or too low at that level.")
+
+
+def alt_tt(field, fmt):
+    return alt.Tooltip(f"{field}:Q", format=fmt)
 
 
 def _segments_tab(meta, X, actual, pred):
     err = pd.DataFrame({
         "AbsError": np.abs(pred - actual),
+        "Actual": actual,
+        "Date": pd.to_datetime(meta[DATE_COL]).to_numpy(),
         "Category": meta["Product_Category"].to_numpy(),
         "Store_Type": meta["Store_Type"].to_numpy(),
         "Promotion": np.where(X["Promotion"].to_numpy() == 1, "Promotion", "No promotion"),
         "Holiday": np.where(X["Holiday"].to_numpy() == 1, "Holiday", "Not a holiday"),
         "Month": pd.to_datetime(meta[DATE_COL]).dt.strftime("%Y-%m").to_numpy()})
 
-    def mae_by(col):
-        return err.groupby(col)["AbsError"].agg(MAE="mean", Records="size").reset_index().rename(columns={col: "Segment"})
+    def seg_error(col):
+        # WAPE = total error as % of total sales, so a busy segment is not judged "worse" just because it sells more
+        g = err.groupby(col).agg(AbsError=("AbsError", "sum"), Actual=("Actual", "sum"), MAE=("AbsError", "mean"),
+                                 Records=("AbsError", "size"), Days=("Date", "nunique")).reset_index()
+        g["WAPE"] = g["AbsError"] / g["Actual"] * 100
+        return g.rename(columns={col: "Segment"})[["Segment", "WAPE", "MAE", "Records", "Days"]]
+
+    def bars(df):
+        return charts.bar_h(df, "Segment", "WAPE", "WAPE (% of sales)", fmt=".1f", extra=[alt_tt("MAE", ".2f"), "Records"])
 
     daily = (pd.DataFrame({"Date": pd.to_datetime(meta[DATE_COL]).to_numpy(), "Actual": actual, "Predicted": pred})
              .groupby("Date").mean().sort_index())
     smooth = st.checkbox("Smooth with a 7-day average", value=True)
     if smooth:
         daily = daily.rolling(7, min_periods=1).mean()
-    st.markdown("**Average daily units sold: actual vs predicted**")
+    st.markdown("**Average daily units sold: actual vs predicted" + (" (7-day average)**" if smooth else "**"))
     st.altair_chart(charts.daily_trend(daily.reset_index().melt("Date", var_name="Series", value_name="Units")), **STRETCH)
 
     a, b = st.columns(2)
-    a.markdown("**Error by category (MAE)**")
-    a.altair_chart(charts.bar_h(mae_by("Category"), "Segment", "MAE", "MAE (units)"), **STRETCH)
-    b.markdown("**Error by store type (MAE)**")
-    b.altair_chart(charts.bar_h(mae_by("Store_Type"), "Segment", "MAE", "MAE (units)"), **STRETCH)
+    a.markdown("**Error by category (WAPE)**")
+    a.altair_chart(bars(seg_error("Category")), **STRETCH)
+    b.markdown("**Error by store type (WAPE)**")
+    b.altair_chart(bars(seg_error("Store_Type")), **STRETCH)
 
     a, b = st.columns(2)
-    a.markdown("**Error with / without promotion and holiday (MAE)**")
-    cond = pd.concat([mae_by("Promotion"), mae_by("Holiday")], ignore_index=True)
-    a.altair_chart(charts.bar_h(cond, "Segment", "MAE", "MAE (units)"), **STRETCH)
-    b.markdown("**Error by month (MAE)**")
-    b.altair_chart(charts.monthly_error(mae_by("Month").rename(columns={"Segment": "Month"})), **STRETCH)
+    a.markdown("**Error with / without promotion and holiday (WAPE)**")
+    cond = pd.concat([seg_error("Promotion"), seg_error("Holiday")], ignore_index=True)
+    a.altair_chart(bars(cond), **STRETCH)
+    b.markdown("**Error by month (WAPE)**")
+    b.altair_chart(charts.monthly_error(seg_error("Month").rename(columns={"Segment": "Month"})), **STRETCH)
+    st.caption("WAPE = total error as a % of total sales in the segment, so busy segments (Groceries, Nov to Dec) are not made to look worse "
+               "just because they sell more. Hover for the MAE in units and the number of records. Lighter month bars cover fewer than 25 days.")
 
 
 # ─────────────────────────────────────────────
@@ -519,7 +482,8 @@ def _curves_tab(family):
               for p in sorted(folder.glob(f"{tuned.plot_prefix}_validation_curve_*.png"))]
     found.append(("Loss curve", folder / f"{tuned.plot_prefix}_loss_curve.png"))
     found = [(t, p) for t, p in found if p.exists()]
-    st.caption(f"Saved by the pipeline for the tuned {family} model (they are not made for default models).")
+    st.caption(f"Saved by the pipeline for the tuned {family} model (they are not made for default models). Scores are R² on time-ordered "
+               "validation folds; the learning curve's training size is in rows.")
     if not found:
         st.info("No curve images found. Re-run the pipeline to create them.")
         return

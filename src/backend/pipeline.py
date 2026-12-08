@@ -30,7 +30,7 @@ def _stage(label, fn, *args, **kwargs):
         raise PipelineError(f"{label} failed: {type(e).__name__}: {e}") from e
 
 
-def run_pipeline(run_training=True, outlier_action="report"):
+def run_pipeline(run_training=True, outlier_action="report", skip_models=()):
     # Create the output folder if it doesn't exist yet - just in case
     os.makedirs(PROCESSED_DATA_DIR, exist_ok=True)
 
@@ -65,7 +65,7 @@ def run_pipeline(run_training=True, outlier_action="report"):
     # ─────────────────────────────────────────────
     if run_training:
         from data_training import train_models
-        all_results = _stage("Model training", train_models)
+        all_results = _stage("Model training", train_models, skip=skip_models)
 
         # ─────────────────────────────────────────────
         # 7. COMPARE ALL MODELS
@@ -77,11 +77,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Load -> clean -> transform -> split/encode -> train the models")
     parser.add_argument("--skip-training", "--skip-modeling", dest="skip_training", action="store_true",
                         help="build the processed CSV and the train/test files, but do not train the models")
+    parser.add_argument("--skip-models", nargs="+", default=[], metavar="MODEL",
+                        help="do not train these models (svr random_forest xgboost mlp); their saved results are reused in the comparison")
     parser.add_argument("--outlier-action", choices=["report", "cap"], default="report",
                         help="report outliers only (default) or cap them in the input columns")
     args = parser.parse_args()
     try:
-        run_pipeline(run_training=not args.skip_training, outlier_action=args.outlier_action)
+        run_pipeline(run_training=not args.skip_training, outlier_action=args.outlier_action, skip_models=args.skip_models)
     except PipelineError as e:
         print(f"\n[ERROR] {e}")
         sys.exit(1)

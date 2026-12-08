@@ -107,3 +107,20 @@ def variant_predictions(name, model_mtime, data_stamp, _X):
 def predict_variant(spec, X, data_stamp) -> np.ndarray:
     """Predictions of one default / tuned model on the test rows (cached; `data_stamp` = test file time stamp)."""
     return variant_predictions(spec.name, spec.model_file.stat().st_mtime, data_stamp, X)
+
+
+def forecast_daily(values, start, n_days, model, profile) -> np.ndarray:
+    
+    start = pd.Timestamp(start)
+    days = [start + pd.Timedelta(days=d) for d in range(n_days)]
+    ff, mk = profile["footfall_by_month"], profile["marketing_by_month"]
+    rows = []
+    for day in days:
+        for holiday in (False, True):
+            v = {**values, "month": day.month, "holiday": holiday,
+                 "footfall": values["footfall"] * ff[day.month] / ff[start.month],
+                 "marketing": values["marketing"] * mk[day.month] / mk[start.month]}
+            rows.append(build_inputs(**v))
+    pred = model.predict(encode(pd.concat(rows, ignore_index=True))).reshape(n_days, 2)
+    p = np.array([profile["holiday_prob"][day.strftime("%m-%d")] for day in days])
+    return (1 - p) * pred[:, 0] + p * pred[:, 1]

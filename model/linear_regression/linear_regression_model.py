@@ -52,7 +52,7 @@ def main():
     generate_model_plots(
         lr_model, "linear_regression_baseline", X_train, y_train, X_test, y_test, OUTPUT_DIR,
         feature_names=feature_names,
-        importances=np.abs(lr_model.coef_), # size of each coefficient (the inputs are on a similar scale)
+        importances=np.abs(lr_model.coef_), 
         meta_test=meta_test,
     )
 

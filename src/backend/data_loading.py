@@ -7,7 +7,6 @@ LINE = "─" * 45
 # 1. LOAD DATA
 # ─────────────────────────────────────────────
 def _read_csv(csv_file, label):
-    # Read CSV file return error if missing, empty or not a readable CSV
     if not os.path.exists(csv_file):
         raise FileNotFoundError(f"{label} file not found: {csv_file}")
 
@@ -33,7 +32,7 @@ def data_load(raw_data_file):
     return _read_csv(raw_data_file, "Raw data")
 
 # ─────────────────────────────────────────────
-# 1b. LOAD PROCESSED DATA (used by the model scripts)
+# 1b. LOAD PROCESSED DATA 
 # ─────────────────────────────────────────────
 def load_processed(processed_data_file):
     return _read_csv(processed_data_file, "Processed data")

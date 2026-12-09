@@ -7,19 +7,19 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from data_loading import load_processed
-from data_transforming import DATE_COL, TARGET, FLAG_COLS, NUM_COLS, CAT_COLS, STOCK_COLS   # column names defined once, in the transform step
+from data_transforming import DATE_COL, TARGET, FLAG_COLS, NUM_COLS, CAT_COLS, STOCK_COLS  
 
 LINE = "─" * 45
 
 # ─────────────────────────────────────────────
 # 0. SETTINGS 
 # ─────────────────────────────────────────────
-FEATURES = FLAG_COLS + NUM_COLS + CAT_COLS          # the 13 model features (raw columns, before encoding)
-NON_FEATURE_COLS = [TARGET, DATE_COL] + STOCK_COLS  # in train.csv / test.csv but never given to a model
-TEST_FRACTION = 0.30                                # most recent 30% of dates
-SEED = 42                                           # random seed used by every model
-CV = TimeSeriesSplit(n_splits=5)                    # cross-validation used by every model: each fold trains on the past and validates on the next block of dates
-N_ITER = 30                                         # random combinations tried by RandomizedSearchCV (raise it for a wider search; training time grows with it)
+FEATURES = FLAG_COLS + NUM_COLS + CAT_COLS          
+NON_FEATURE_COLS = [TARGET, DATE_COL] + STOCK_COLS  
+TEST_FRACTION = 0.30                          
+SEED = 42                                 
+CV = TimeSeriesSplit(n_splits=5)              
+N_ITER = 30                 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODEL_DATA_DIR = os.path.join(ROOT_DIR, "data", "processed")
@@ -46,14 +46,14 @@ def data_model(processed_data_file):
     if not df[DATE_COL].is_monotonic_increasing:
         raise ValueError(f"Processed data is not sorted by {DATE_COL}; re-run the pipeline so data_transform sorts it.")
     cutoff = df[DATE_COL].iloc[int(len(df) * (1 - TEST_FRACTION))]
-    train = df[df[DATE_COL] < cutoff].reset_index(drop=True)    # whole days only, none split across train/test
+    train = df[df[DATE_COL] < cutoff].reset_index(drop=True)    
     test = df[df[DATE_COL] >= cutoff].reset_index(drop=True)
     print(f"Train : {len(train):,} rows  ({train[DATE_COL].min().date()} to {train[DATE_COL].max().date()})")
     print(f"Test  : {len(test):,} rows  ({test[DATE_COL].min().date()} to {test[DATE_COL].max().date()})")
     print("Latest dates are held out; both files stay in date order, as TimeSeriesSplit needs.")
     print(LINE + "\n")
 
-    # 2. Encode and scale (fitted on the training rows only, so nothing leaks from the test set)
+    # 2. Encode and scale
     print(LINE)
     print("2. Encoding")
     preprocessor = ColumnTransformer([
@@ -101,7 +101,7 @@ def load_train_test():
         raise ValueError("train.csv or test.csv contains missing values; re-run the pipeline.")
     if get_feature_columns(train) != get_feature_columns(test):
         raise ValueError("train.csv and test.csv have different feature columns; re-run the pipeline.")
-    # The split must be by time with no overlap, otherwise the test score would be too optimistic.
+
     if not train[DATE_COL].is_monotonic_increasing:
         raise ValueError("train.csv is not sorted by date; time-series CV folds would not respect time order.")
     if train[DATE_COL].max() >= test[DATE_COL].min():

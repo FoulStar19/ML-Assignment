@@ -1,8 +1,4 @@
-"""SmartStock AI dashboard. Call run() from app.py.
 
-Tabs: Inventory Overview | Predict & Recommend | Model Comparison
-Sidebar: forecast model, inventory rules, date window.
-"""
 import datetime as dt
 
 import numpy as np
@@ -14,15 +10,15 @@ from .comparison import comparison_tab
 from .charts import cards
 from .config import (MODELS, TEST_FILE, DATE_COL, HIGH_DEMAND_PCT, OVERSTOCK_DAYS, STATUS_COLORS, STATUS_ICONS, TARGET,
                      TARGET_DAYS, UNDERSTOCK_DAYS)
-from model.evaluation import evaluate_model     # same metric code as the training scripts (config puts the project root on sys.path)
+from model.evaluation import evaluate_model   
 
-try:                                   # newer Streamlit uses width="stretch"; older versions use use_container_width
+try:                                  
     import inspect
     STRETCH = {"width": "stretch"} if "width" in inspect.signature(st.altair_chart).parameters else {"use_container_width": True}
 except Exception:
     STRETCH = {"use_container_width": True}
 
-try:                                   # bottom-align widgets of different heights where Streamlit supports it
+try:                               
     BOTTOM = {"vertical_alignment": "bottom"} if "vertical_alignment" in inspect.signature(st.columns).parameters else {}
 except Exception:
     BOTTOM = {}
@@ -95,7 +91,7 @@ ITEM_KEY = ["Store_ID", "Product_ID", "Product_Category", "Product_Subcategory"]
 def _box():
     try:
         return st.container(border=True)
-    except TypeError:                       # older Streamlit without bordered containers
+    except TypeError:                    
         return st.container()
 
 
@@ -126,7 +122,7 @@ def overview_tab(meta, X, spec, rules, period):
         once = st.toggle("Count each store-product once (its latest record in the period)", value=True,
                          help="The same store-product appears on many days. Counting every day would count its stock many times "
                               "and add up its replenishment and excess units over and over.")
-    base = full                                           # every daily record in the period, before the status / demand filters
+    base = full                                        
     if stores:
         base = base[base["Store_ID"].isin(stores)]
     if cats:
@@ -146,7 +142,6 @@ def overview_tab(meta, X, spec, rules, period):
         return
 
     n = len(table)
-    # Cards (not st.metric) so the full wording is shown instead of being cut with "..."
     status_cards = [(f"{STATUS_ICONS[stat]} {stat}", f"{int((table['Status'] == stat).sum()):,}",
                      f"{(table['Status'] == stat).mean():.0%} of {unit}") for stat in STATUS_COLORS]
     cards([(unit.capitalize(), f"{n:,}", f"{period[0]:%d %b} to {period[1]:%d %b %Y}")] + status_cards)
@@ -177,7 +172,7 @@ def overview_tab(meta, X, spec, rules, period):
             st.altair_chart(charts.status_by_category(table, unit), **STRETCH)
             st.markdown("**Status over time**")
             weekly = (base.assign(Week=base[DATE_COL].dt.to_period("W").dt.start_time)
-                      .groupby(["Week", "Status"]).size().unstack(fill_value=0).stack()      # a week with no record of a status counts as 0
+                      .groupby(["Week", "Status"]).size().unstack(fill_value=0).stack() 
                       .reset_index(name="Rows").rename(columns={"Week": "Date"}))
             if weekly["Date"].nunique() < 2:
                 st.caption("Needs at least two weeks of data: widen the date range in the sidebar.")
@@ -234,11 +229,9 @@ def predict_tab(models, spec, rules):
     with form:
         st.markdown('<span class="sticky-form"></span>', unsafe_allow_html=True)
         st.subheader("Scenario")
-        # Only combinations that exist in the data can be chosen: store -> category -> subcategory -> product.
-        # (A product ID is not tied to one category in this dataset, so the product list depends on the three above it.)
-        a, date_col = st.columns(2)                                # the date is drawn into date_col further down, once the record is known
+        a, date_col = st.columns(2)                           
         store = a.selectbox("Store", lk["stores"])
-        today = dt.date.today()                                    # the computer's date; the picker allows one year ahead
+        today = dt.date.today()                                  
         last_day = max(today + dt.timedelta(days=365), lk["date_min"])
         a, b = st.columns(2)
         category = a.selectbox("Category", data.categories_in_store(store))
@@ -248,14 +241,13 @@ def predict_tab(models, spec, rules):
         a, b = st.columns(2)
         product = a.selectbox("Product", data.products_in_store(store, category, subcategory),
                               help="Only products recorded in this store under this category and subcategory.")
-        key = f"{store}-{product}-{category}-{subcategory}"       # a new choice resets the defaults below
+        key = f"{store}-{product}-{category}-{subcategory}"  
         latest = data.latest_inventory(store, product, category, subcategory)
         inv_default = latest[0] if latest else int(typ["inventory"])
         stock_date = latest[1] if latest else None
         inv_help = f"Latest record: {latest[1]}" if latest else "No record for this store/product: using the category median."
         inventory = b.number_input("Stock on hand (units)", 0, 5000, inv_default, key=f"inv-{key}", help=inv_help)
 
-        # Date defaults to the date of the same record as the stock figure; with no record it falls back to today.
         date_default = pd.Timestamp(stock_date).date() if stock_date else today
         date_default = min(max(date_default, lk["date_min"]), last_day)
         with date_col:
@@ -300,7 +292,6 @@ def predict_tab(models, spec, rules):
         m2.metric("Stock on hand", f"{inventory:,}")
         m3.metric("Days of cover", f"{res['Cover_Days']:.1f}")
 
-        # Tab names are fixed so the selected tab does not jump back when an input changes.
         t_stock, t_promo, t_reorder, t_models = st.tabs(["📦 Stock & demand", "🏷️ Promotion", "📅 Reorder", "🧮 Models"])
 
         with t_stock:
@@ -309,7 +300,7 @@ def predict_tab(models, spec, rules):
             st.markdown("**What if the discount changes?**")
             sweep = []
             for d in lk["discounts"]:
-                v = _at_discount(values, d)                            # same promotion rule as the headline number and the Promotion tab
+                v = _at_discount(values, d)                    
                 sweep.append({"Discount": d, "Predicted": float(model.predict(predictor.encode(predictor.build_inputs(**v)))[0])})
             st.altair_chart(charts.what_if_line(pd.DataFrame(sweep), "Discount", "Discount %", current=discount), **STRETCH)
             lo, hi = sweep[0], sweep[-1]
@@ -348,7 +339,7 @@ def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res)
     if res["Status"] != rec.OVER:
         return
 
-    def predict_at(d):                      # same scenario, only the discount changes (a promotion is running if d > 0)
+    def predict_at(d):                   
         v = _at_discount(values, d)
         return float(model.predict(predictor.encode(predictor.build_inputs(**v)))[0])
 
@@ -400,11 +391,6 @@ def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res)
 # Reorder timing for sufficient / overstocked items (used inside the Predict & recommend tab)
 # ─────────────────────────────────────────────
 def replenish_panel(inventory, start, rules, res, values, model):
-    """Sufficient stock: when to place the next order. Overstocking: the date before which not to reorder.
-    Understocking: order today; the chart shows how stock moves until the delivery arrives.
-
-    Demand is forecast one day at a time: the model (which predicts a single day from that day's own conditions) is run for
-    every day from `start`, with the season (month, holiday odds, footfall, marketing) changing day by day."""
     lead = int(st.session_state.get("lead_time_days", 7))
     daily_pred = predictor.forecast_daily(values, start, 180, model, data.seasonal_profile())
     plan = rec.plan_replenishment_daily(daily_pred, inventory, rules, lead)
@@ -433,11 +419,10 @@ def replenish_panel(inventory, start, rules, res, values, model):
         st.success(f"Place the next order around **{order_date:%d %b %Y}** ({when}); likely between {span}. "
                    f"It should arrive about {arrival_date:%d %b %Y}, as stock reaches the {rules.understock_days}-day limit.", icon="📅")
 
-    # Expected stock with ranges that widen with time (a formula from the model's typical error, no random runs)
     fan = rec.stock_fan(plan, sigma)
     fan = fan.assign(Date=[pd.Timestamp(start) + pd.Timedelta(days=int(d)) for d in fan["Day"]])
     p_out = rec.stockout_chance(plan, sigma)
-    lo, hi = rec.arrival_range(plan, sigma)             # stock left just BEFORE the delivery is added
+    lo, hi = rec.arrival_range(plan, sigma)             
     cards([("Order around", f"{order_date:%d %b %Y}", f"likely {span}" if early != late else when),
            ("Expected arrival", f"{arrival_date:%d %b %Y}", f"{lead}-day lead time"),
            ("Order (units)", f"{plan.order_qty:,}", f"to {rules.target_days}-day cover"),
@@ -467,7 +452,7 @@ def replenish_panel(inventory, start, rules, res, values, model):
 
 
 # ─────────────────────────────────────────────
-# Tab 3: Model comparison (the tab itself is in comparison.py; the metrics come from model/evaluation.py)
+# Tab 3: Model comparison 
 # ─────────────────────────────────────────────
 # ─────────────────────────────────────────────
 # Entry point
@@ -491,8 +476,6 @@ def run():
 
     mtime = TEST_FILE.stat().st_mtime
     meta, X, y = data.load_test(mtime)
-    # Test RMSE from the saved results, the same numbers as the Model comparison tab (recomputing here from clipped predictions
-    # could name a different "best"); only a model without saved results is scored here.
     saved, _ = results.load_scores()
     saved_rmse = {r.Model: float(r.RMSE) for r in saved.itertuples() if r.Version in ("Tuned", "Baseline")} if not saved.empty else {}
     st.session_state["rmse_by_model"] = {m.name: saved_rmse[m.name] if m.name in saved_rmse

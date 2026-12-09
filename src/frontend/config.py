@@ -26,24 +26,22 @@ class ModelSpec:
 
 @dataclass(frozen=True)
 class VariantSpec:
-    family: str                 # "Random Forest"
-    version: str                # "Default" | "Tuned"
-    result_key: str             # key inside the *_results.json file
-    model_file: Path            # fitted estimator saved by the model script
-    results_file: Path          # metrics (+ best_params for tuned) saved by the model script
-    plot_prefix: Optional[str]  # prefix of the PNG plots saved for the tuned model (None for default)
-
+    family: str                
+    version: str           
+    result_key: str  
+    model_file: Path   
+    results_file: Path      
+    plot_prefix: Optional[str]
     @property
     def name(self):
         return f"{self.family} ({self.version})"
 
     @property
-    def file(self):                # same attribute name as ModelSpec, so LoadedModel accepts both
+    def file(self):             
         return self.model_file
 
 
 def _variants():
-    # family, folder / result key, default file stem, tuned file stem (the tuned stem is also the plot prefix)
     table = [
         ("SVR", "svr", "svr_base", "svr_tuned"),
         ("Random Forest", "random_forest", "random_forest_base", "random_forest_tuned"),
@@ -55,22 +53,21 @@ def _variants():
         outputs = MODEL_DIR / key / "outputs"
         out.append(VariantSpec(family, "Default", key, outputs / f"{base_stem}.joblib", outputs / f"{key}_base_results.json", None))
         out.append(VariantSpec(family, "Tuned", key, outputs / f"{tuned_stem}.joblib", outputs / f"{key}_tuned_results.json", tuned_stem))
-    # The Linear Regression baseline is a single model (no default / tuned pair): the other models are compared against it
     lr = MODEL_DIR / "linear_regression" / "outputs"
     out.insert(0, VariantSpec("Linear Regression", "Baseline", "linear_regression", lr / "linear_regression_baseline.joblib",
                               lr / "linear_regression_baseline_results.json", "linear_regression_baseline"))
     return out
 
 
-VARIANTS = _variants()     # 4 algorithms x (default, tuned) + the Linear Regression baseline = 9 models
+VARIANTS = _variants()     
 
 MODELS = [ModelSpec(v.family, v.model_file) for v in VARIANTS if v.version in ("Tuned", "Baseline")]
 
 # Default inventory rules (all adjustable in the sidebar)
-UNDERSTOCK_DAYS = 14     # stock covers fewer days of predicted demand than this -> understocking
-OVERSTOCK_DAYS = 40      # stock covers more days than this -> overstocking
-TARGET_DAYS = 21         # replenish up to / trim down to this many days of cover
-HIGH_DEMAND_PCT = 90     # "high demand" = predicted units above this percentile of past sales
+UNDERSTOCK_DAYS = 14    
+OVERSTOCK_DAYS = 40      
+TARGET_DAYS = 21        
+HIGH_DEMAND_PCT = 90     
 
 STATUS_COLORS = {"Understocking": "#d62728", "Overstocking": "#ff7f0e", "Sufficient stock": "#2ca02c"}
 STATUS_ICONS = {"Understocking": "🔴", "Overstocking": "🟠", "Sufficient stock": "🟢"}

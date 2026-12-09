@@ -12,16 +12,15 @@ from sklearn.inspection import permutation_importance
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error, median_absolute_error
 from sklearn.model_selection import learning_curve, validation_curve, TimeSeriesSplit
 
-from data_transforming import CAT_COLS   # to add the one-hot columns back together in the importance plots
+from data_transforming import CAT_COLS 
 
 LINE = "─" * 45
-CV_PLOTS = TimeSeriesSplit(n_splits=3)   # CV used by the learning / validation curves (time order is kept)
+CV_PLOTS = TimeSeriesSplit(n_splits=3)  
 
 # ─────────────────────────────────────────────
 # 1. EVALUATION METRICS (MAE, MSE, RMSE, R², MAPE, WAPE, MedAE, Bias)
 # ─────────────────────────────────────────────
 def evaluate_model(y_true, y_pred):
-    # Ensure inputs are numpy arrays
     y_true = np.array(y_true)
     y_pred = np.array(y_pred)
 
@@ -55,18 +54,11 @@ def evaluate_model(y_true, y_pred):
     }
 
 def cv_summary(search):
-    """Cross-validation RMSE of the best setting found by a RandomizedSearchCV (mean and spread over the time-ordered folds).
-
-    The search is scored with neg_mean_squared_error, so each fold's RMSE = sqrt(-score)."""
     i = search.best_index_
     folds = [float(np.sqrt(-search.cv_results_[f"split{k}_test_score"][i])) for k in range(search.n_splits_)]
     return {"cv_rmse_mean": float(np.mean(folds)), "cv_rmse_std": float(np.std(folds)), "cv_folds": len(folds)}
 
 def cv_evaluate(model, X, y, cv):
-    """Cross-validation RMSE of a model with fixed settings (the default models and the baseline have no search to read it from).
-
-    Same time-ordered folds and same result format as cv_summary, so the numbers can be compared with the tuned models:
-    each fold trains a fresh copy on the past and is scored (RMSE) on the next block of dates."""
     def take(data, idx):
         return data.iloc[idx] if hasattr(data, "iloc") else data[idx]
     folds = []
@@ -77,7 +69,6 @@ def cv_evaluate(model, X, y, cv):
     return {"cv_rmse_mean": float(np.mean(folds)), "cv_rmse_std": float(np.std(folds)), "cv_folds": len(folds)}
 
 def predict_speed(model, X, repeats=3):
-    """Prediction time in milliseconds per 1,000 rows (the fastest of a few runs, to ignore start-up noise)."""
     best = min(_timed_predict(model, X) for _ in range(repeats))
     return float(best / len(X) * 1e6)
 
@@ -102,7 +93,7 @@ def print_evaluation_metrics(metrics):
 # ─────────────────────────────────────────────
 # 1b. PRETTY PRINTING OF RESULTS
 # ─────────────────────────────────────────────
-BASELINE_KEY = "linear_regression"   # the baseline has one model only (no default / tuned pair)
+BASELINE_KEY = "linear_regression"  
 MODEL_LABELS = {
     "linear_regression": "Linear Regression (baseline)",
     "svr": "SVR (RBF kernel)",
@@ -124,7 +115,6 @@ def _fmt(metric, value):
     return METRIC_FORMAT[metric].format(value)
 
 def _print_table(headers, rows, left_cols=1):
-    # Plain-text table: first `left_cols` columns left-aligned, the rest right-aligned
     widths = [max(len(str(h)), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
     def line(cells):
         return "  ".join(str(c).ljust(w) if i < left_cols else str(c).rjust(w)
@@ -138,8 +128,6 @@ def _pct_change(old, new):
     return (new - old) / abs(old) * 100 if old else float("nan")
 
 def compare_model_results(base_results, tuned_results, split="test_metrics"):
-    # base_results / tuned_results are the dicts returned by the train_*_base / train_*_tuned functions.
-    # Prints one table per model: default vs tuned, on the train and test sets side by side.
     data = {}
     for model_name in base_results:
         base, tuned = base_results[model_name], tuned_results[model_name]
@@ -167,8 +155,6 @@ def compare_model_results(base_results, tuned_results, split="test_metrics"):
     return comparison_df
 
 def print_single_model_results(model_name, results):
-    # Same layout as compare_model_results, for a model with one version only (the Linear Regression baseline):
-    # one table with the train and test metrics side by side.
     r = results[model_name]
     print(LINE)
     print(f"{_label(model_name)} - train vs test")
@@ -180,9 +166,6 @@ def print_single_model_results(model_name, results):
     print()
 
 def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
-    # all_results = {model_name: {"default": {...train_metrics/test_metrics...}, "tuned": {...}}}
-    # Prints a final league table of every model (tuned versions, test set), best first.
-    # The baseline (all_results["linear_regression"]["baseline"]) is not ranked: the other models are compared against it
     baseline = all_results.get(BASELINE_KEY, {}).get("baseline")
     all_results = {k: v for k, v in all_results.items() if k != BASELINE_KEY}
     if not all_results:
@@ -201,7 +184,6 @@ def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
     _print_table(["Rank", "Model"] + METRIC_ORDER + ["Train R²"], rows, left_cols=2)
     print(f"\nRanked by test {rank_by} (lower is better). Train R² is shown to help spot overfitting.")
 
-    # Best model per metric
     print("\nBest model per metric:")
     for m in METRIC_ORDER:
         if m in LOWER_IS_BETTER:
@@ -212,7 +194,6 @@ def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
             best = max(names, key=lambda n: all_results[n]["tuned"]["test_metrics"][m])
         print(f"  {m:<5}: {_label(best)} ({_fmt(m, all_results[best]['tuned']['test_metrics'][m])})")
 
-    # Did tuning help?
     print("\nEffect of tuning (test RMSE):")
     tune_rows = []
     for n in names:
@@ -221,7 +202,6 @@ def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
         tune_rows.append([_label(n), f"{d:,.3f}", f"{t:,.3f}", f"{_pct_change(d, t):+.1f}%"])
     _print_table(["Model", "Default", "Tuned", "Change"], tune_rows)
 
-    # Does every model beat the Linear Regression baseline?
     if baseline:
         b = baseline["test_metrics"][rank_by]
         print(f"\nBaseline check - does each model beat Linear Regression? (test {rank_by}, baseline = {_fmt(rank_by, b)})")
@@ -242,8 +222,6 @@ def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
     w = all_results[winner]["tuned"]["test_metrics"]
     print(f"\nBest overall: {_label(winner)} (test {rank_by} {_fmt(rank_by, w[rank_by])}, R² {w['R²']:.4f})")
 
-    # The league table is ranked on the test set, so check that the winner is not just lucky on it:
-    # cross-validation on the training data is the fair way to choose, the test set is for the final score.
     cv_scores = {n: all_results[n]["tuned"].get("cv", {}).get("cv_rmse_mean") for n in names}
     if all(v is not None for v in cv_scores.values()):
         cv_best = min(cv_scores, key=cv_scores.get)
@@ -255,7 +233,6 @@ def compare_all_models(all_results, output_dir=None, rank_by="RMSE"):
                   f"{_label(winner)} ({cv_scores[winner]:.3f}). The test-set ranking may be partly luck, so report both.")
     print("═" * 100 + "\n")
 
-    # Numeric table (default + tuned, train + test) for saving
     records = []
     for n in names:
         for version in ("default", "tuned"):
@@ -379,8 +356,6 @@ def loss_curve_plot(train_losses, val_losses, xlabel='Epochs', ylabel='Loss'):
     return fig, ax
 
 def error_analysis_plot(y_true, y_pred, features, meta):
-    # Where does the model go wrong? Over time, per product category and with / without a promotion.
-    # `features` = the test inputs as a DataFrame, `meta` = the test Date / stock columns (same row order).
     df = pd.DataFrame({
         "Date": pd.to_datetime(meta["Date"]).values,
         "actual": np.asarray(y_true),
@@ -407,7 +382,6 @@ def error_analysis_plot(y_true, y_pred, features, meta):
     return fig, axes
 
 def group_importances(values, names):
-    # One-hot columns (e.g. Product_Category_Toys) are added back together into their original feature
     grouped = {}
     for value, name in zip(np.asarray(values), names):
         key = next((c for c in CAT_COLS if str(name).startswith(c + "_")), name)
@@ -439,7 +413,7 @@ def generate_model_plots(model, model_name, X_train, y_train, X_test, y_test, ou
                          feature_names=None, importances=None, loss_curves=None,
                          validation_param=None, meta_test=None, slow_plots=True):
     
-    matplotlib.use("Agg")  # save to files only, no GUI windows
+    matplotlib.use("Agg")
     os.makedirs(output_dir, exist_ok=True)
 
     y_true = np.asarray(y_test)
@@ -466,7 +440,6 @@ def generate_model_plots(model, model_name, X_train, y_train, X_test, y_test, ou
     make("actual_vs_predicted", lambda: actual_vs_predicted_plot(y_true, y_pred))
     make("residuals", lambda: residuals_plot(y_true, y_pred))
 
-    # Error analysis (over time, by category, by promotion) needs the test dates
     if meta_test is not None:
         test_features = pd.DataFrame(np.asarray(X_test), columns=feature_names)
         make("error_analysis", lambda: error_analysis_plot(y_true, y_pred, test_features, meta_test))
@@ -476,7 +449,7 @@ def generate_model_plots(model, model_name, X_train, y_train, X_test, y_test, ou
         make("feature_importance_grouped", lambda: feature_importance_plot(
             *group_importances(importances, feature_names), title="Feature Importances (one-hot columns combined)"))
 
-    perm_cache = {}   # permutation importance is slow, so it is computed once and used by both plots
+    perm_cache = {}
     def perm_values():
         if "values" not in perm_cache:
             perm = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=42,

@@ -39,7 +39,7 @@ def train_svr_base():
     svr_model.fit(X_train, y_train)
     fit_seconds = time.perf_counter() - t0
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_svr = svr_model.predict(X_train)
     test_pred_svr = svr_model.predict(X_test)
 
@@ -78,7 +78,7 @@ def train_svr_tuned():
     n_sv = len(best_svr.regressor_.support_)
     print(f"SVR keeps {n_sv:,} support vectors out of {len(X_train):,} training rows ({n_sv / len(X_train):.0%})")
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_svr = best_svr.predict(X_train)
     test_pred_svr = best_svr.predict(X_test)
 
@@ -113,11 +113,10 @@ def main():
     feature_names = list(X_train.columns) if hasattr(X_train, "columns") else None
     best_svr = tuned_models["svr"]
 
-    # Validation curve on C: shows where the model goes from underfitting to overfitting.
     generate_model_plots(
         best_svr, "svr_tuned", X_train, y_train, X_test, y_test, OUTPUT_DIR,
         feature_names=feature_names,
-        importances=None,   # an RBF SVR has no built-in importances (permutation is used)
+        importances=None,  
         validation_param=("regressor__C", [0.1, 1.0, 10.0, 100.0]),
         meta_test=meta_test,
     )

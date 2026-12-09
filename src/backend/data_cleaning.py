@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from data_modeling import TEST_FRACTION   # the same share of latest dates that the train/test split holds out
+from data_modeling import TEST_FRACTION  
 
 LINE = "─" * 45
 
@@ -20,19 +20,18 @@ INT_COLS = ["Units_Sold", "Discount_Percent", "Inventory_Level", "Customer_Footf
             "Online_Orders", "Returns", "Shipping_Time"]
 TEXT_COLS = ["Store_ID", "Store_Type", "Region", "City", "Product_ID", "Product_Category",
              "Product_Subcategory", "Brand", "Day_Of_Week", "Season", "Weather_Condition", "Demand_Level"]
-FLAG_COLS = ["Promotion", "Holiday"] # "Yes"/"No" -> 1/0
+FLAG_COLS = ["Promotion", "Holiday"] 
 FLAG_MAP = {"yes": 1, "y": 1, "true": 1, "1": 1, "no": 0, "n": 0, "false": 0, "0": 0}
 NON_NEGATIVE_COLS = ["Units_Sold", "Unit_Price", "Inventory_Level", "Competitor_Price",
                      "Customer_Footfall", "Marketing_Spend", "Online_Orders", "Returns",
                      "Shipping_Time", "Sales_Amount"]
-POSITIVE_COLS = ["Units_Sold", "Unit_Price", "Competitor_Price"] # a sale or a price of 0 is impossible too (and Price_Gap divides by Competitor_Price)
-RATING_COLS = ["Customer_Satisfaction", "Supplier_Rating"] # 1-5 scores
+POSITIVE_COLS = ["Units_Sold", "Unit_Price", "Competitor_Price"] 
+RATING_COLS = ["Customer_Satisfaction", "Supplier_Rating"]
 
 # Outliers: IQR rule
 OUTLIER_COLS = ["Units_Sold", "Unit_Price", "Inventory_Level", "Customer_Footfall", "Marketing_Spend"]
 OUTLIER_GROUP = "Product_Category"
 
-# Every column the cleaning steps read: checked once up front so a wrong file fails with one clear message
 REQUIRED_COLS = sorted(set(NUMERIC_COLS + TEXT_COLS + FLAG_COLS + [ID_COL, DATE_COL]))
 
 
@@ -76,7 +75,7 @@ def data_clean(df_load, outlier_action="report"):
     valid_dates = dates.dropna().sort_values()
     if valid_dates.empty:
         raise ValueError(f"No readable {DATE_COL} values to clean.")
-    cutoff = valid_dates.iloc[int(len(valid_dates) * (1 - TEST_FRACTION))]   # first test date; earlier rows = training period
+    cutoff = valid_dates.iloc[int(len(valid_dates) * (1 - TEST_FRACTION))] 
     print("Numeric columns converted to numbers, Date converted to a date type.")
     print(LINE + "\n")
 
@@ -85,11 +84,11 @@ def data_clean(df_load, outlier_action="report"):
     print("2. Data formats")
     n_fixed = 0
     for col in TEXT_COLS:
-        as_text = df_clean[col].where(df_clean[col].isna(), df_clean[col].astype(str))   # numbers in a text column become text
-        text = as_text.str.strip().str.replace(r"\s+", " ", regex=True)               # extra spaces
+        as_text = df_clean[col].where(df_clean[col].isna(), df_clean[col].astype(str))   
+        text = as_text.str.strip().str.replace(r"\s+", " ", regex=True)         
         known = text.dropna()
-        spelling = known.groupby(known.str.lower()).agg(lambda s: s.mode().iloc[0]) # most common spelling
-        tidy = text.str.lower().map(spelling)                                       # "sunny" / "SUNNY" -> "Sunny"
+        spelling = known.groupby(known.str.lower()).agg(lambda s: s.mode().iloc[0])
+        tidy = text.str.lower().map(spelling)                                 
         n_fixed += int((tidy.notna() & (tidy != df_clean[col])).sum())
         df_clean[col] = tidy
     print(f"Text columns: {n_fixed:,} values tidied (extra spaces, upper/lower case).")
@@ -111,7 +110,6 @@ def data_clean(df_load, outlier_action="report"):
         print("No missing values found.")
     else:
         print(pd.DataFrame({"missing": missing, "percent": (missing / len(df_clean) * 100).round(2)}).to_string())
-        # Without a date or the target the row cannot be used, so it goes; the rest are filled
         n_before = len(df_clean)
         df_clean = df_clean.dropna(subset=[DATE_COL, TARGET]).reset_index(drop=True)
         if len(df_clean) < n_before:
@@ -121,7 +119,7 @@ def data_clean(df_load, outlier_action="report"):
         all_empty = [col for col in NUMERIC_COLS + TEXT_COLS + FLAG_COLS if df_clean[col].isna().all()]
         if all_empty:
             raise ValueError(f"These columns have no values at all, so they cannot be filled: {all_empty}")
-        fit = df_clean[df_clean[DATE_COL] < cutoff]                  # training period only
+        fit = df_clean[df_clean[DATE_COL] < cutoff]       
         for col in NUMERIC_COLS:
             df_clean[col] = df_clean[col].fillna(_median(fit[col], df_clean[col]))
         for col in TEXT_COLS + FLAG_COLS:
@@ -132,7 +130,7 @@ def data_clean(df_load, outlier_action="report"):
     # 4. Check for duplicate rows
     print(LINE)
     print("4. Duplicate rows")
-    same_content = [c for c in df_clean.columns if c != ID_COL] # a repeated transaction gets a new ID
+    same_content = [c for c in df_clean.columns if c != ID_COL] 
     n_dup = int(df_clean.duplicated(subset=same_content).sum())
     if n_dup == 0:
         print("No duplicate rows found.")
@@ -147,12 +145,11 @@ def data_clean(df_load, outlier_action="report"):
               f"category and price (kept - only exact copies are dropped).")
     print(LINE + "\n")
 
-    # 5. Check for invalid values (impossible, not just unusual)
+    # 5. Check for invalid values 
     print(LINE)
     print("5. Invalid values")
     checks = {f"{c} below 0": (df_clean[c] < 0, c) for c in NON_NEGATIVE_COLS if c not in POSITIVE_COLS}
     checks.update({f"{c} 0 or below": (df_clean[c] <= 0, c) for c in POSITIVE_COLS})
-    # A 100% discount makes the price 0, and Log_Effective_Price = log(price x (1 - discount/100)) would be -infinity
     checks["Discount outside 0-99"] = ((df_clean["Discount_Percent"] < 0) | (df_clean["Discount_Percent"] >= 100), "Discount_Percent")
     for c in RATING_COLS:
         checks[f"{c} outside 1-5"] = (~df_clean[c].between(1, 5), c)
@@ -185,7 +182,7 @@ def data_clean(df_load, outlier_action="report"):
     table = []
     for col in OUTLIER_COLS:
         quartiles = df_clean[df_clean[DATE_COL] < cutoff].groupby(OUTLIER_GROUP)[col].quantile([0.25, 0.75]).unstack()
-        q1 = df_clean[OUTLIER_GROUP].map(quartiles[0.25])           # a category with no training rows gets no limits
+        q1 = df_clean[OUTLIER_GROUP].map(quartiles[0.25])       
         q3 = df_clean[OUTLIER_GROUP].map(quartiles[0.75])
         lower = (q1 - 1.5 * (q3 - q1)).clip(lower=0)
         upper = q3 + 1.5 * (q3 - q1)
@@ -200,7 +197,6 @@ def data_clean(df_load, outlier_action="report"):
     print("Big sales days are real demand (promotions and holidays), so they are kept by default.")
     print(LINE + "\n")
 
-    # Whole-number columns go back to whole numbers
     df_clean[INT_COLS] = df_clean[INT_COLS].round().astype(int)
     df_clean[FLAG_COLS] = df_clean[FLAG_COLS].astype(int)
 

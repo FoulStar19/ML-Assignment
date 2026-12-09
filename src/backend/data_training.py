@@ -9,7 +9,7 @@ from model.random_forest.random_forest_model import main as train_random_forest
 
 LINE = "─" * 45
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MODEL_KEYS = ["svr", "random_forest", "xgboost", "mlp"] # names accepted by --skip-models 
+MODEL_KEYS = ["svr", "random_forest", "xgboost", "mlp"]  
 
 
 def _load_saved(key):
@@ -46,7 +46,6 @@ def train_models(skip=()):
                 print(f"Skipped: reusing the results saved earlier in model/{key}/outputs.")
             print(LINE + "\n")
             return
-        # If one model crashes, the others still run and the failure is listed at the end
         try:
             base_results, tuned_results = train_fn()
         except Exception as e:
@@ -57,7 +56,6 @@ def train_models(skip=()):
                 all_results[name] = {"default": base_results[name], "tuned": tuned_results[name]}
         print(LINE + "\n")
 
-    # Baseline: one plain Linear Regression (no tuning). The four models below are compared against it.
     print(LINE)
     print("Baseline: Linear Regression")
     try:

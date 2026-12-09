@@ -32,7 +32,7 @@ def train_random_forest_base():
     rf_model.fit(X_train, y_train)
     fit_seconds = time.perf_counter() - t0
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_rf = rf_model.predict(X_train)
     test_pred_rf = rf_model.predict(X_test)
 
@@ -52,7 +52,6 @@ def train_random_forest_base():
 def train_random_forest_tuned():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
 
-    # Tune Random Forest Regressor: N_ITER random combinations, validated with time-ordered CV
     rf_model = RandomForestRegressor(random_state=SEED, n_jobs=-1)
     rf_search = RandomizedSearchCV(
         rf_model,
@@ -68,7 +67,7 @@ def train_random_forest_tuned():
 
     best_rf = rf_search.best_estimator_
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_rf = best_rf.predict(X_train)
     test_pred_rf = best_rf.predict(X_test)
 

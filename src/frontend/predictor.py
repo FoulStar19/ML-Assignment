@@ -8,10 +8,6 @@ from .config import FEATURES, MODELS, PREPROCESSOR_FILE, TEST_FILE, VARIANTS, Mo
 
 
 class LoadedModel:
-    """One trained model behind a single predict(X) call. X = encoded model inputs (as in train.csv).
-
-    `spec` is a ModelSpec or a VariantSpec (anything with name and file)."""
-
     def __init__(self, spec):
         obj = joblib.load(spec.file)
         self.name = spec.name
@@ -19,7 +15,7 @@ class LoadedModel:
         self.columns = list(names) if names is not None else []
         self.members = [obj]
         self.estimator = obj
-        # XGBoost trained on plain arrays has no column names, so it is given a float32 array
+
         self.as_array = not self.columns and hasattr(obj, "get_booster")
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
@@ -27,15 +23,15 @@ class LoadedModel:
         if self.as_array:
             X = np.asarray(X, dtype=np.float32)
         pred = np.mean([m.predict(X) for m in self.members], axis=0)
-        return np.clip(pred, 0, None)                 # units sold cannot be negative
+        return np.clip(pred, 0, None)                
+    
 
 
 def available_models():
     return [m for m in MODELS if m.file.exists()]
 
 
-# Cached functions: an argument starting with "_" is NOT part of Streamlit's cache key. The file time stamps below
-# have no underscore on purpose, so retraining a model (or rebuilding the test file) refreshes the cache.
+
 @st.cache_resource(show_spinner="Loading model...")
 def load_model(name, mtime):
     spec = next(m for m in MODELS if m.name == name)
@@ -52,7 +48,6 @@ def load_preprocessor():
 
 
 def build_inputs(**v) -> pd.DataFrame:
-    """One processed-format row from form values (the same derived columns as data_transforming)."""
     price, disc = v["unit_price"], v["discount"]
     row = {
         "Promotion": int(v["promotion"]), "Holiday": int(v["holiday"]), "Month": int(v["month"]),
@@ -67,7 +62,6 @@ def build_inputs(**v) -> pd.DataFrame:
 
 
 def encode(df_processed: pd.DataFrame) -> pd.DataFrame:
-    """Scale / one-hot rows with the preprocessor saved by the pipeline (so they match the training rows)."""
     return load_preprocessor().transform(df_processed[FEATURES])
 
 
@@ -78,7 +72,6 @@ def test_predictions(name, model_mtime, data_stamp, _X):
 
 
 def predict_test(spec: ModelSpec, X) -> np.ndarray:
-    """Predictions of a sidebar model on the test rows (cached; refreshed when the model or the test file changes)."""
     return test_predictions(spec.name, spec.file.stat().st_mtime, TEST_FILE.stat().st_mtime, X)
 
 # ─────────────────────────────────────────────
@@ -105,32 +98,23 @@ def variant_predictions(name, model_mtime, data_stamp, _X):
 
 
 def predict_variant(spec, X, data_stamp) -> np.ndarray:
-    """Predictions of one default / tuned model on the test rows (cached; `data_stamp` = test file time stamp)."""
     return variant_predictions(spec.name, spec.model_file.stat().st_mtime, data_stamp, X)
 
 
 def _level_for(profile, kind):
-    """Function date -> typical `kind` ("footfall" / "marketing") for that day of the year (per month if no daily profile)."""
     by_day, by_month = profile.get(f"{kind}_by_day"), profile[f"{kind}_by_month"]
     return (lambda day: by_day[pd.Timestamp(day).strftime("%m-%d")]) if by_day else (lambda day: by_month[pd.Timestamp(day).month])
 
 
 def _planned_discount(day, promos):
-    """Discount % of the planned promotion window that covers `day` (the highest one if windows overlap), or None."""
     hits = [int(p["discount"]) for p in (promos or []) if p["start"] <= day <= p["end"]]
     return max(hits) if hits else None
 
 
 def forecast_daily(values, start, n_days, model, profile, promos=None) -> np.ndarray:
-    """Expected units for each of `n_days` days from `start`.
-
-    `promos` = optional planned promotion windows, a list of {"start": Timestamp, "end": Timestamp, "discount": int} (both ends
-    included). On a day inside a window the discount is the window's, and a promotion is running (the same rule as the rest of
-    the dashboard: a discount means a promotion; the Promotion toggle keeps it on at 0%). Outside the windows the scenario's own
-    discount and promotion apply, as before."""
     start = pd.Timestamp(start)
     days = [start + pd.Timedelta(days=d) for d in range(n_days)]
-    ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing")      # typical footfall / marketing of each calendar day
+    ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing") 
     rows = []
     for day in days:
         for holiday in (False, True):

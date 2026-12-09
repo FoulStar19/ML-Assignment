@@ -38,7 +38,7 @@ def train_mlp_base():
     mlp_model.fit(X_train, y_train)
     fit_seconds = time.perf_counter() - t0
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_mlp = mlp_model.predict(X_train)
     test_pred_mlp = mlp_model.predict(X_test)
 
@@ -79,10 +79,9 @@ def train_mlp_tuned():
 
     best_mlp = mlp_search.best_estimator_
 
-    # Check that training stopped by itself (early stopping) and did not just run out of iterations
     print(f"MLP stopped after {best_mlp.regressor_.n_iter_} iterations (maximum {best_mlp.regressor_.max_iter})")
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_mlp = best_mlp.predict(X_train)
     test_pred_mlp = best_mlp.predict(X_test)
 

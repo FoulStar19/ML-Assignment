@@ -8,12 +8,12 @@ LINE = "─" * 45
 # ─────────────────────────────────────────────
 DATE_COL = "Date"
 TARGET = "Units_Sold"
-FLAG_COLS = ["Promotion", "Holiday"]                                                            # already 1/0 after data_clean
+FLAG_COLS = ["Promotion", "Holiday"]                                                           
 NUM_COLS = ["Month", "Unit_Price", "Discount_Percent", "Marketing_Spend", "Customer_Footfall",
-            "Log_Effective_Price", "Price_Gap"]                                                 # the last two are created in step 2 below
+            "Log_Effective_Price", "Price_Gap"]                                            
 CAT_COLS = ["Product_Category", "Product_Subcategory", "Weather_Condition", "Store_Type"]
-STOCK_COLS = ["Transaction_ID", "Store_ID", "Product_ID", "Inventory_Level"]                    # not model features, used by the recommender system
-COMPETITOR_COL = "Competitor_Price"                                                             # only used to build Price_Gap, it is not kept
+STOCK_COLS = ["Transaction_ID", "Store_ID", "Product_ID", "Inventory_Level"]                
+COMPETITOR_COL = "Competitor_Price"                                                        
 
 
 # ─────────────────────────────────────────────
@@ -34,8 +34,8 @@ def data_transform(df_clean):
     print(LINE)
     print("2. Price features")
     effective_price = df_transform["Unit_Price"] * (1 - df_transform["Discount_Percent"] / 100)
-    df_transform["Log_Effective_Price"] = np.log(effective_price)                           # price after discount, on a log scale
-    df_transform["Price_Gap"] = df_transform["Unit_Price"] / df_transform[COMPETITOR_COL]   # >1 = dearer than the competitor
+    df_transform["Log_Effective_Price"] = np.log(effective_price)                     
+    df_transform["Price_Gap"] = df_transform["Unit_Price"] / df_transform[COMPETITOR_COL]  
     print("Log_Effective_Price = log(Unit_Price x (1 - Discount/100)); Price_Gap = Unit_Price / Competitor_Price.")
     print(LINE + "\n")
 

@@ -28,7 +28,6 @@ PARAM_GRID_XGB = {
 }
 
 def _to_float32(X):
-    # Plain float32 arrays instead of DataFrames (avoids XGBoost's pandas/columnar path)
     return np.asarray(X, dtype=np.float32)
 
 # ─────────────────────────────────────────────
@@ -65,8 +64,6 @@ def train_xgboost_tuned():
     X_train, y_train, X_test, y_test, meta_test = load_model_data()
     X_train, X_test = _to_float32(X_train), _to_float32(X_test)
 
-    # Tune XGBoost Regressor: N_ITER random combinations, validated with time-ordered CV
-    # (XGBoost threads inside, the search runs in the main process)
     xgb_model = XGBRegressor(random_state=SEED, n_jobs=-1)
     xgb_search = RandomizedSearchCV(
         xgb_model,
@@ -82,7 +79,7 @@ def train_xgboost_tuned():
 
     best_xgb = xgb_search.best_estimator_
 
-    # Evaluate on the held-out (most recent) test dates
+    # Evaluate on the held-out test dates
     train_pred_xgb = best_xgb.predict(X_train)
     test_pred_xgb = best_xgb.predict(X_test)
 
@@ -118,8 +115,6 @@ def main():
     X_train, X_test = _to_float32(X_train), _to_float32(X_test)
     best_xgb = tuned_models["xgboost"]
 
-    # Refit the best configuration with an eval set to record loss per boosting round (for the plot only).
-    # The last 15% of the training dates are used as the validation curve, so the test set is never used here.
     n_val = int(len(X_train) * 0.15)
     X_fit, X_val = X_train[:-n_val], X_train[-n_val:]
     y_fit, y_val = y_train.iloc[:-n_val], y_train.iloc[-n_val:]

@@ -1,8 +1,3 @@
-"""Model comparison tab: the 9 saved models (4 algorithms x default / tuned + the Linear Regression baseline) with filters, charts and tuning parameters.
-
-Scores come from the *_results.json files written by the model scripts, so the table matches the pipeline output.
-Graphs use the saved model files, scored on the held-out test rows.
-"""
 import inspect
 from math import prod
 
@@ -14,19 +9,17 @@ import streamlit as st
 from . import charts, predictor, results
 from .charts import cards
 from .config import CV_FOLDS, DATE_COL, FEATURES, N_ITER, TEST_FILE, VARIANTS
-# The grids below are imported from the model scripts, so what is shown is exactly what was searched
 from model.random_forest.random_forest_model import PARAM_GRID_RF
 from model.xgboost.xgboost_model import PARAM_GRID_XGB
 from model.mlp.mlp_model import PARAM_GRID_MLP
 from model.svr.svr_model import PARAM_DIST_SVR
 
 # ─────────────────────────────────────────────
-# SEARCH SPACES (used only for display; all four are imported from the model scripts, so nothing to keep in sync)
+# SEARCH SPACES 
 # ─────────────────────────────────────────────
-# SVR: "regressor__" because the SVR sits inside TransformedTargetRegressor (see make_svr in svr_model.py).
-# C and epsilon are log-uniform distributions (not a fixed list), so they are shown as a text range.
+
 def _display_values(v):
-    if hasattr(v, "rvs"):                                   # a scipy distribution, e.g. loguniform(0.1, 100)
+    if hasattr(v, "rvs"):                                   
         low, high = v.args[:2]
         return [f"{low:g} to {high:g} (log-uniform)"]
     return list(v)
@@ -37,10 +30,9 @@ PARAM_GRID_SVR = {k: _display_values(v) for k, v in PARAM_DIST_SVR.items()}
 # ─────────────────────────────────────────────
 # DESCRIPTIONS USED BY THE DASHBOARD
 # ─────────────────────────────────────────────
-# Keys are the dashboard model names (same as config.MODELS)
 TUNING = {
     "SVR": {
-        "search": "RandomizedSearchCV", "grid": PARAM_GRID_SVR, "continuous": True,   # C / epsilon are continuous ranges
+        "search": "RandomizedSearchCV", "grid": PARAM_GRID_SVR, "continuous": True,   
         "default_estimator": "SVR in a TransformedTargetRegressor (RBF kernel, C = 1, epsilon = 0.1, gamma = scale)",
         "tuned_estimator": "SVR in a TransformedTargetRegressor (RBF kernel)",
         "fixed": ["kernel = rbf", "cache_size = 1000", "target Units_Sold scaled with StandardScaler"],
@@ -156,7 +148,6 @@ def comparison_tab(meta, X, y):
 # ─────────────────────────────────────────────
 
 def _styled(df):
-    """Format the numbers and highlight the best value of every column that has a clear "best" (green)."""
     fmt = dict(results.METRIC_FORMAT)
     fmt.update({"Train R²": "{:.4f}", "R² gap": "{:+.4f}", "CV RMSE": "{:.3f}", "CV std": "{:.3f}",
                 "Fit time (s)": "{:,.2f}", "Predict (ms/1k rows)": "{:,.2f}"})
@@ -189,7 +180,7 @@ def _scores_section(scores):
 
     view = scores.copy()
     if version in ("Default", "Tuned"):
-        view = view[view["Version"].isin([version, "Baseline"])]      # the baseline always stays in the table
+        view = view[view["Version"].isin([version, "Baseline"])]
     if chosen:
         view = view[view["Model"].isin(chosen)]
     view = view.reset_index(drop=True)
@@ -206,7 +197,7 @@ def _scores_section(scores):
     mode = "max" if metric == "R²" else "abs" if metric == "Bias" else "min"
     fmt = ".2f" if metric in ("MAPE", "WAPE", "MSE") else ".3f" if metric != "R²" else ".4f"
 
-    h = charts._chart_height(len(view))      # same height for every chart so the rows line up
+    h = charts._chart_height(len(view))      
     left, right = st.columns(2)
     with left:
         st.markdown(f"**{metric} by model**")
@@ -246,7 +237,6 @@ def _scores_section(scores):
 # Part 2: one model in detail (defaults to the best one)
 # ─────────────────────────────────────────────
 def _grouped_importance(model, X, y, n_repeats=3, sample=2000, seed=42):
-    """Increase in RMSE when one feature (all its one-hot columns together) is shuffled."""
     rng = np.random.default_rng(seed)
     Xs = X.sample(min(sample, len(X)), random_state=seed)
     ys = y.loc[Xs.index].to_numpy(float)

@@ -7,7 +7,7 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from data_loading import load_processed
-from data_transforming import DATE_COL, TARGET, FLAG_COLS, NUM_COLS, CAT_COLS, STOCK_COLS   # column names defined once, in the transform step
+from data_transforming import DATE_COL, TARGET, FLAG_COLS, NUM_COLS, CAT_COLS, STOCK_COLS   
 
 LINE = "─" * 45
 
@@ -46,7 +46,7 @@ def data_model(processed_data_file):
     if not df[DATE_COL].is_monotonic_increasing:
         raise ValueError(f"Processed data is not sorted by {DATE_COL}; re-run the pipeline so data_transform sorts it.")
     cutoff = df[DATE_COL].iloc[int(len(df) * (1 - TEST_FRACTION))]
-    train = df[df[DATE_COL] < cutoff].reset_index(drop=True)    # whole days only, none split across train/test
+    train = df[df[DATE_COL] < cutoff].reset_index(drop=True) # whole days only, none split across train/test
     test = df[df[DATE_COL] >= cutoff].reset_index(drop=True)
     print(f"Train : {len(train):,} rows  ({train[DATE_COL].min().date()} to {train[DATE_COL].max().date()})")
     print(f"Test  : {len(test):,} rows  ({test[DATE_COL].min().date()} to {test[DATE_COL].max().date()})")
@@ -101,7 +101,6 @@ def load_train_test():
         raise ValueError("train.csv or test.csv contains missing values; re-run the pipeline.")
     if get_feature_columns(train) != get_feature_columns(test):
         raise ValueError("train.csv and test.csv have different feature columns; re-run the pipeline.")
-    # The split must be by time with no overlap, otherwise the test score would be too optimistic.
     if not train[DATE_COL].is_monotonic_increasing:
         raise ValueError("train.csv is not sorted by date; time-series CV folds would not respect time order.")
     if train[DATE_COL].max() >= test[DATE_COL].min():

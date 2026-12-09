@@ -1,8 +1,3 @@
-"""SmartStock AI dashboard. Call run() from app.py.
-
-Tabs: Inventory Overview | Predict & Recommend | Model Comparison
-Sidebar: forecast model, inventory rules, date window.
-"""
 import datetime as dt
 
 import numpy as np
@@ -14,15 +9,15 @@ from .comparison import comparison_tab
 from .charts import cards
 from .config import (MODELS, TEST_FILE, DATE_COL, HIGH_DEMAND_PCT, OVERSTOCK_DAYS, STATUS_COLORS, STATUS_ICONS, TARGET,
                      TARGET_DAYS, UNDERSTOCK_DAYS)
-from model.evaluation import evaluate_model     # same metric code as the training scripts (config puts the project root on sys.path)
+from model.evaluation import evaluate_model    
 
-try:                                   # newer Streamlit uses width="stretch"; older versions use use_container_width
+try:                                   
     import inspect
     STRETCH = {"width": "stretch"} if "width" in inspect.signature(st.altair_chart).parameters else {"use_container_width": True}
 except Exception:
     STRETCH = {"use_container_width": True}
 
-try:                                   # bottom-align widgets of different heights where Streamlit supports it
+try:                                   
     BOTTOM = {"vertical_alignment": "bottom"} if "vertical_alignment" in inspect.signature(st.columns).parameters else {}
 except Exception:
     BOTTOM = {}
@@ -84,8 +79,6 @@ def sidebar(models, y_all, test_dates):
 # Tab 1: Inventory overview
 # ─────────────────────────────────────────────
 def _at_discount(values, d):
-    """The same scenario at another discount. A discount means a promotion is running; the Promotion toggle keeps it on even
-    at 0%. The headline number, the what-if line and the promotion panel all use this one rule, so their points agree."""
     return {**values, "discount": d, "promotion": bool(values["promo_toggle"]) or d > 0}
 
 
@@ -100,7 +93,6 @@ def _box():
 
 
 def _group_table(table, field):
-    """One row per store / category / subcategory: how many records are in each status and how many units to move."""
     flags = table.assign(_u=table["Status"] == rec.UNDER, _o=table["Status"] == rec.OVER)
     out = flags.groupby(field).agg(Records=("Status", "size"), Understocking=("_u", "sum"), Overstocking=("_o", "sum"),
                                    Median_cover=("Cover_Days", "median"), To_replenish=("Order_Qty", "sum"),
@@ -235,7 +227,6 @@ def predict_tab(models, spec, rules):
         st.markdown('<span class="sticky-form"></span>', unsafe_allow_html=True)
         st.subheader("Scenario")
         # Only combinations that exist in the data can be chosen: store -> category -> subcategory -> product.
-        # (A product ID is not tied to one category in this dataset, so the product list depends on the three above it.)
         a, date_col = st.columns(2)                                # the date is drawn into date_col further down, once the record is known
         store = a.selectbox("Store", lk["stores"])
         today = dt.date.today()                                    # the computer's date; the picker allows one year ahead
@@ -344,7 +335,6 @@ def predict_tab(models, spec, rules):
 # Promotion suggestion for overstocked items (used inside the Predict & recommend tab)
 # ─────────────────────────────────────────────
 def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res):
-    """When the item is overstocked, test higher discounts with the model and suggest the smallest one that works."""
     if res["Status"] != rec.OVER:
         return
 
@@ -400,11 +390,7 @@ def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res)
 # Reorder timing for sufficient / overstocked items (used inside the Predict & recommend tab)
 # ─────────────────────────────────────────────
 def replenish_panel(inventory, start, rules, res, values, model):
-    """Sufficient stock: when to place the next order. Overstocking: the date before which not to reorder.
-    Understocking: order today; the chart shows how stock moves until the delivery arrives.
-
-    Demand is forecast one day at a time: the model (which predicts a single day from that day's own conditions) is run for
-    every day from `start`, with the season (month, holiday odds, footfall, marketing) changing day by day."""
+    
     lead = int(st.session_state.get("lead_time_days", 7))
     daily_pred = predictor.forecast_daily(values, start, 180, model, data.seasonal_profile())
     plan = rec.plan_replenishment_daily(daily_pred, inventory, rules, lead)
@@ -467,10 +453,7 @@ def replenish_panel(inventory, start, rules, res, values, model):
 
 
 # ─────────────────────────────────────────────
-# Tab 3: Model comparison (the tab itself is in comparison.py; the metrics come from model/evaluation.py)
-# ─────────────────────────────────────────────
-# ─────────────────────────────────────────────
-# Entry point
+# Tab 3: Model comparison
 # ─────────────────────────────────────────────
 def run():
     st.set_page_config(page_title="SmartStock AI", page_icon="📦", layout="wide")
@@ -491,8 +474,7 @@ def run():
 
     mtime = TEST_FILE.stat().st_mtime
     meta, X, y = data.load_test(mtime)
-    # Test RMSE from the saved results, the same numbers as the Model comparison tab (recomputing here from clipped predictions
-    # could name a different "best"); only a model without saved results is scored here.
+
     saved, _ = results.load_scores()
     saved_rmse = {r.Model: float(r.RMSE) for r in saved.itertuples() if r.Version in ("Tuned", "Baseline")} if not saved.empty else {}
     st.session_state["rmse_by_model"] = {m.name: saved_rmse[m.name] if m.name in saved_rmse

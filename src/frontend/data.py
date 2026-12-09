@@ -1,4 +1,3 @@
-"""Cached data loading for the dashboard (nothing is computed here beyond joins and look-up tables)."""
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -7,8 +6,6 @@ from .config import DATE_COL, PROCESSED_FILE, STOCK_COLS, TARGET, TEST_FILE, TRA
 
 
 def _stamp(*paths):
-    """Modification times of the given files. Passed to a cached function as an argument (no leading underscore), so the cache
-    refreshes whenever the pipeline rewrites a file instead of serving the old data until the app is restarted."""
     return tuple(p.stat().st_mtime if p.exists() else 0.0 for p in paths)
 
 
@@ -22,13 +19,11 @@ def _load_processed(stamp):
 
 
 def load_processed():
-    """The full processed dataset (one row per transaction, readable categories)."""
     return _load_processed(_stamp(PROCESSED_FILE))
 
 
 @st.cache_data(show_spinner="Loading test period...")
-def load_test(mtime):          # no leading underscore: Streamlit only hashes arguments without one, so a new file time reloads the data
-    """The held-out test rows: readable details (meta), encoded model inputs (X) and the actual Units_Sold (y)."""
+def load_test(mtime):   # no leading underscore: Streamlit only hashes arguments without one, so a new file time reloads the data
     test = pd.read_csv(TEST_FILE, parse_dates=[DATE_COL])
     labels = (load_processed()[["Transaction_ID", "Product_Category", "Product_Subcategory", "Store_Type"]]
               .drop_duplicates("Transaction_ID"))
@@ -42,12 +37,10 @@ def _train_sales_distribution(stamp):
 
 
 def train_sales_distribution():
-    """Units_Sold of the training period, used to decide what counts as 'high demand'."""
     return _train_sales_distribution(_stamp(TRAIN_FILE))
 
 
 def lookups():
-    """Options and typical values for the prediction form."""
     return _lookups(_stamp(PROCESSED_FILE))
 
 
@@ -77,7 +70,6 @@ def products_for(category, subcategory):
 
 
 def latest_inventory(store, product, category, subcategory):
-    """Most recent recorded stock for this store / product / category (None if there is no record)."""
     df = load_processed()
     sel = df[(df["Store_ID"] == store) & (df["Product_ID"] == product)
              & (df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
@@ -87,7 +79,6 @@ def latest_inventory(store, product, category, subcategory):
     return int(last["Inventory_Level"]), last[DATE_COL].date()
 
 def valid_combos():
-    """Every Store / Category / Subcategory / Product combination that exists in the data (one row each)."""
     return _valid_combos(_stamp(PROCESSED_FILE))
 
 
@@ -108,14 +99,12 @@ def subcategories_in_store(store, category):
 
 
 def products_in_store(store, category, subcategory):
-    """Products that were recorded in this store under this category and subcategory."""
     c = valid_combos()
     sel = c[(c["Store_ID"] == store) & (c["Product_Category"] == category) & (c["Product_Subcategory"] == subcategory)]
     return sorted(sel["Product_ID"].unique())
 
 
 def latest_store_type(store, product, category, subcategory):
-    """Store type of the most recent record for this combination (None if there is none)."""
     df = load_processed()
     sel = df[(df["Store_ID"] == store) & (df["Product_ID"] == product)
              & (df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
@@ -123,9 +112,6 @@ def latest_store_type(store, product, category, subcategory):
 
 
 def seasonal_profile():
-    """What the history says about each time of year, per calendar day: how often rows were holidays (smoothed over 3 days),
-    and the average footfall / marketing spend (smoothed over 7 days; per-month averages are kept as a fallback).
-    Used to forecast future days one by one."""
     return _seasonal_profile(_stamp(PROCESSED_FILE))
 
 
@@ -152,9 +138,7 @@ def _seasonal_profile(stamp):
 
 
 def actual_daily_average(category, subcategory, start, n_days, window=28):
-    """Real average Units_Sold per day for one category / subcategory (all stores), as a `window`-day moving average, for the
-    n_days from `start`. A single store-product has about one record in the whole dataset, so a real daily line exists only for the
-    subcategory as a whole. Days outside the dataset (or with no record nearby) are NaN. None if the subcategory has no records."""
+    
     df = load_processed()
     sel = df[(df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
     if sel.empty:

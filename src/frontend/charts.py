@@ -9,11 +9,6 @@ STATUS_SCALE = alt.Scale(domain=list(STATUS_COLORS), range=list(STATUS_COLORS.va
 
 
 def cards(items, cols=4):
-    """Metric-style cards that wrap long text instead of truncating it (st.metric cuts long text with "...").
-
-    items = [(label, value, subtext), ...] or [(label, value, subtext, tone), ...] where tone is "good" or "bad"
-    (colours the subtext green / red). The .card styles are in dashboard.CSS. Lives here because both
-    dashboard.py and comparison.py import this module (comparison.py cannot import dashboard.py: circular)."""
     html = ""
     for item in items:
         label, value, sub = item[:3]
@@ -32,8 +27,6 @@ def status_bar(df, unit="Records"):
 
 
 def status_share(df, field, unit="records"):
-    """Share of Understocking / Overstocking / Sufficient for every value of `field` (Store_ID, category...).
-    The group size is written in each label: a 100% bar looks the same for 5 items and for 5,000."""
     d = df.dropna(subset=[field])[[field, "Status"]].copy()
     counts = d[field].value_counts()
     d["Group"] = d[field].map(lambda v: f"{v} (n={counts[v]:,})")
@@ -51,8 +44,6 @@ def status_by_category(df, unit="records"):
 
 
 def status_over_time(df):
-    """Share of records per week split by status (long table: Date, Status, Rows; every week has a row for every status,
-    0 where there were none, so the areas do not slope across gaps)."""
     return (alt.Chart(df).mark_area(opacity=0.85, interpolate="monotone")
             .encode(x=alt.X("Date:T", title=None),
                     y=alt.Y("Rows:Q", stack="normalize", title="Share of records in the week", axis=alt.Axis(format="%")),
@@ -62,8 +53,6 @@ def status_over_time(df):
 
 
 def cover_histogram(df, rules, unit="Records"):
-    """Days of cover. Very long covers (tiny predicted demand) would squeeze everything into one bar, so the axis stops at
-    3 x the overstocking limit and the last bar holds everything above it."""
     cap = max(rules.overstock_days * 3, 1)
     d = pd.DataFrame({"Cover_Shown": df["Cover_Days"].clip(upper=cap - 1e-6)})
     n_cut = int((df["Cover_Days"] >= cap).sum())
@@ -83,8 +72,6 @@ def cover_histogram(df, rules, unit="Records"):
 
 
 def stock_vs_demand(inventory, pred, rules):
-    """Stock on hand against the three stock levels that follow from the predicted daily demand.
-    The stock bar is coloured by its status, so the picture says "too little / too much / fine" without reading the numbers."""
     cover = inventory / max(float(pred), 0.5)
     status = "Understocking" if cover < rules.understock_days else "Overstocking" if cover > rules.overstock_days else "Sufficient stock"
     d = pd.DataFrame({
@@ -101,11 +88,6 @@ def stock_vs_demand(inventory, pred, rules):
 
 
 def what_if_line(df, xcol, xtitle, current=None):
-    """Predicted units at each tested value of one input (for example the discount).
-
-    The model's answers at the tested values are the dots; they are joined by a smooth curve that keeps the shape of the answers
-    (no straight segments and no overshoot), because the effect of a discount is not a straight line. `current` = the value the
-    scenario uses now, ringed so the reader can find "today" on the curve."""
     x = alt.X(f"{xcol}:Q", title=xtitle, axis=alt.Axis(values=list(df[xcol])))
     y = alt.Y("Predicted:Q", title="Predicted units per day", scale=alt.Scale(zero=True))
     tip = [alt.Tooltip(f"{xcol}:Q", title=xtitle), alt.Tooltip("Predicted:Q", title="Predicted units", format=".1f")]
@@ -143,7 +125,6 @@ def residual_hist(actual, pred):
 
 
 def bar_h(df, label, value, title, color="#6c8ebf", fmt=".3f", extra=()):
-    """Horizontal bars; `extra` = more columns to show in the tooltip (for example the number of records)."""
     return (alt.Chart(df).mark_bar(color=color, cornerRadiusEnd=4)
             .encode(y=alt.Y(f"{label}:N", sort="-x", title=None), x=alt.X(f"{value}:Q", title=title),
                     tooltip=[label, alt.Tooltip(f"{value}:Q", format=fmt)] + list(extra))
@@ -151,7 +132,6 @@ def bar_h(df, label, value, title, color="#6c8ebf", fmt=".3f", extra=()):
 
 
 def promo_cover_curve(options, rules):
-    """Days of cover at each tested discount, with the target / overstock limits and the recommended point."""
     d = options.copy()
     d["Pick"] = d["Recommended"].map({True: "Recommended", False: "Other"})
     x = alt.X("Discount:Q", title="Discount %", axis=alt.Axis(values=list(d["Discount"])))
@@ -170,9 +150,6 @@ def promo_cover_curve(options, rules):
 
 
 def demand_forecast(dates, units, order_date, arrival_date, actual=None):
-    """Forecast units per day over the whole plan, on a zoomed axis (it does not start at 0), so the real ups and downs of
-    the demand forecast are visible. The stock line above is a running total of this, so it only bends where this line moves.
-    `actual` = optional Series (same dates) of real average units sold, drawn as a second line for comparison."""
     dates = pd.to_datetime(list(dates))
     d = pd.DataFrame({"Date": dates, "Units": np.asarray(units, dtype=float), "Series": "Predicted"})
     names = ["Predicted", "Actual (28-day average)", "Order", "Delivery"]
@@ -195,22 +172,11 @@ def demand_forecast(dates, units, order_date, arrival_date, actual=None):
 
 
 def _day(ts):
-    """A calendar day as a Vega-Lite date (for an explicit time-axis range)."""
     ts = pd.Timestamp(ts)
     return alt.DateTime(year=ts.year, month=ts.month, date=ts.day)
 
 
 def replenish_timeline(proj, order_date, arrival_date, window=None, unit="Units", target=None, paths=None):
-    """Stock over time as a fan chart (no random runs: `proj` comes from recommender.stock_fan).
-
-    The solid line is the expected stock if sales follow the forecast. The bands show where stock is likely to be once the ups and
-    downs of real sales are added: the dark band holds about half of the outcomes (Low50 / High50 of `proj`), the light band about
-    80% (Low / High), and both widen with time. `window` = (earliest, latest) day to place the order: an orange strip, with the central
-    order date as a dashed line. The green dashed line is the delivery, the red line the reorder floor (`Limit`). With
-    unit="Days of cover" the columns hold days of forecast demand instead of units, and `target` draws the target cover.
-    `paths` (optional) = a few simulated runs (Date, Path, Stock, Segment; from recommender.simulate_stock) drawn as thin lines
-    behind the expected line, to show how jagged real stock is day to day.
-    Stock is broken at the delivery, which adds a block of stock at once. Events are labelled on the chart, so there is no legend."""
     cut = pd.Timestamp(arrival_date)
     order_ts = pd.Timestamp(order_date)
     first, last = proj["Date"].min(), proj["Date"].max()
@@ -224,7 +190,7 @@ def replenish_timeline(proj, order_date, arrival_date, window=None, unit="Units"
     data_top = float(proj[cols].to_numpy().max())
     if paths is not None and len(paths):
         data_top = max(data_top, float(paths["Stock"].max()))
-    top = data_top * 1.22                                   # head room for the two label rows above the data
+    top = data_top * 1.22                                   
     rule_top = data_top * 1.04
 
     xs = alt.Scale(domain=[_day(first), _day(last)])
@@ -234,8 +200,6 @@ def replenish_timeline(proj, order_date, arrival_date, window=None, unit="Units"
         return alt.Y(f"{field}:Q", title=ytitle, scale=ys, axis=alt.Axis(minExtent=55))
     layers = []
 
-    # Order window: a very faint tint behind everything plus a solid bar along the bottom edge (both in chart units, so the bar
-    # always sits on the 0 line). A single day -> just the dashed order line below.
     has_window = window is not None and pd.Timestamp(window[0]) != pd.Timestamp(window[1])
     if has_window:
         w0, w1 = pd.Timestamp(window[0]), pd.Timestamp(window[1]) + pd.Timedelta(days=1)
@@ -276,7 +240,7 @@ def replenish_timeline(proj, order_date, arrival_date, window=None, unit="Units"
         layers.append(alt.Chart(line).mark_rule(color=color, size=2, strokeDash=[4, 3]).encode(x=x, y=y("Y0"), y2="Y1:Q"))
     if has_window:
         label_x, label, align, dx = w0 + (w1 - w0) / 2, "Order window", "center", 0
-    elif order_ts <= first:                                 # no room to the left of the first day: put the label to the right
+    elif order_ts <= first:
         label_x, label, align, dx = order_ts, "Order today", "left", 4
     else:
         label_x, label, align, dx = order_ts, "Order", "right", -4
@@ -301,8 +265,6 @@ def replenish_timeline(proj, order_date, arrival_date, window=None, unit="Units"
 
 
 def stockout_strip(proj, arrival_date):
-    """Small chart under the stock chart, same dates: the chance that stock is at 0 on each day (`Empty` from recommender.stock_fan).
-    Always drawn on a 0-100% scale, so a flat line near 0 honestly means there is almost no risk."""
     cut = pd.Timestamp(arrival_date)
     first, last = proj["Date"].min(), proj["Date"].max()
     d = proj if "Segment" in proj.columns else proj.assign(Segment=proj["Date"] >= cut)
@@ -327,8 +289,6 @@ SERIES_SCALE = alt.Scale(domain=["Actual", "Predicted"], range=["#2ca02c", "#d62
 
 
 def _chart_height(n_rows):
-    """Total chart height. Streamlit fits the chart (axis, title and legend included) into this height, so leave room
-    for them on top of the rows, otherwise a chart with few rows is squashed."""
     return max(240, 38 * n_rows + 130)
 
 
@@ -337,8 +297,6 @@ def _variant_axis(order):
 
 
 def metric_compare(df, metric, title, mode="min", fmt=".3f", height=None):
-    """One bar per model variant for one metric. mode: "min" lower is better, "max" higher is better, "abs" closest to 0.
-    The best bar gets a green outline; bars are coloured by Default / Tuned."""
     d = df[["Variant", "Version", metric]].reset_index(drop=True)
     key = d[metric].abs() if mode == "abs" else d[metric]
     best = key.idxmax() if mode == "max" else key.idxmin()
@@ -367,7 +325,6 @@ def metric_compare(df, metric, title, mode="min", fmt=".3f", height=None):
 
 
 def train_vs_test_r2(df, height=None):
-    """Train and test R² of every variant joined by a line: a long line = overfitting."""
     d = df[["Variant", "Train R²", "R²"]].rename(columns={"Train R²": "Train", "R²": "Test"})
     order = list(d.sort_values("Test", ascending=False)["Variant"])
     x_title = "R² (train vs test)"
@@ -383,7 +340,6 @@ def train_vs_test_r2(df, height=None):
 
 
 def tuning_effect(df, height=None):
-    """Change in test RMSE (%) after tuning, one bar per model (green = tuning helped, grey = within the noise of the cross-validation)."""
     d = df.copy()
     d["Pos"] = d["Change"].clip(lower=0)
     y = alt.Y("Model:N", sort="x", title=None)
@@ -401,7 +357,6 @@ def tuning_effect(df, height=None):
 
 
 def baseline_change(df, height=None):
-    """Change in test RMSE (%) of every model vs the Linear Regression baseline (green = better, red = worse, grey = within the noise)."""
     d = df.copy()
     d["Pos"] = d["Change"].clip(lower=0)
     y = alt.Y("Variant:N", sort="x", title=None, axis=alt.Axis(labelLimit=240))
@@ -419,7 +374,6 @@ def baseline_change(df, height=None):
 
 
 def rank_heatmap(long, variant_order, metric_order, height=None):
-    """Rank (1 = best) of every variant on every metric."""
     n = max(int(long["Rank"].max()), 2)
     base = alt.Chart(long).encode(
         x=alt.X("Metric:N", sort=metric_order, title=None, axis=alt.Axis(orient="top", labelAngle=0)),
@@ -433,8 +387,6 @@ def rank_heatmap(long, variant_order, metric_order, height=None):
 
 
 def residual_scatter(pred, resid):
-    """Error against the predicted level, with a smoothed average of the error (the curve).
-    A curve that stays on 0 means the model is equally accurate at low and high demand; a bend shows where it is off."""
     d = pd.DataFrame({"Predicted": np.asarray(pred, dtype=float), "Residual": np.asarray(resid, dtype=float)})
     pts = (alt.Chart(d).mark_circle(size=14, opacity=0.2, color="#6c8ebf")
            .encode(x=alt.X("Predicted:Q", title="Predicted units sold"), y=alt.Y("Residual:Q", title="Predicted - actual (units)")))
@@ -450,8 +402,6 @@ def residual_scatter(pred, resid):
 
 
 def calibration(df):
-    """Average actual vs predicted units for 10 equal-sized groups of records, from lowest to highest PREDICTED sales.
-    (Grouping by actual sales would always make the predicted line look flatter, even for a well calibrated model.)"""
     return (alt.Chart(df).mark_line(point=True, strokeWidth=3, interpolate="monotone")
             .encode(x=alt.X("Decile:O", title="Predicted sales group (1 = lowest, 10 = highest)", axis=alt.Axis(labelAngle=0)),
                     y=alt.Y("Units:Q", title="Average units sold"),
@@ -461,7 +411,6 @@ def calibration(df):
 
 
 def daily_trend(df):
-    """Average actual vs predicted units per day over the test period (long table: Date, Series, Units)."""
     return (alt.Chart(df).mark_line()
             .encode(x=alt.X("Date:T", title=None),
                     y=alt.Y("Units:Q", title="Average units sold per record", scale=alt.Scale(zero=False)),
@@ -471,8 +420,6 @@ def daily_trend(df):
 
 
 def monthly_error(df):
-    """WAPE (error as % of sales) per calendar month of the test period (table: Month as text, WAPE, MAE, Records, Days).
-    Months with fewer than 25 days of data (the first and last of the period) are drawn lighter."""
     return (alt.Chart(df).mark_bar(cornerRadiusEnd=4)
             .encode(x=alt.X("Month:N", sort=None, title=None, axis=alt.Axis(labelAngle=-45)),
                     y=alt.Y("WAPE:Q", title="WAPE (% of sales)"),

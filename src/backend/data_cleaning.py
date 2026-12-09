@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from data_modeling import TEST_FRACTION   # the same share of latest dates that the train/test split holds out
+from data_modeling import TEST_FRACTION   
 
 LINE = "─" * 45
 
@@ -76,7 +76,7 @@ def data_clean(df_load, outlier_action="report"):
     valid_dates = dates.dropna().sort_values()
     if valid_dates.empty:
         raise ValueError(f"No readable {DATE_COL} values to clean.")
-    cutoff = valid_dates.iloc[int(len(valid_dates) * (1 - TEST_FRACTION))]   # first test date; earlier rows = training period
+    cutoff = valid_dates.iloc[int(len(valid_dates) * (1 - TEST_FRACTION))]  
     print("Numeric columns converted to numbers, Date converted to a date type.")
     print(LINE + "\n")
 
@@ -85,8 +85,8 @@ def data_clean(df_load, outlier_action="report"):
     print("2. Data formats")
     n_fixed = 0
     for col in TEXT_COLS:
-        as_text = df_clean[col].where(df_clean[col].isna(), df_clean[col].astype(str))   # numbers in a text column become text
-        text = as_text.str.strip().str.replace(r"\s+", " ", regex=True)               # extra spaces
+        as_text = df_clean[col].where(df_clean[col].isna(), df_clean[col].astype(str))  # numbers in a text column become text
+        text = as_text.str.strip().str.replace(r"\s+", " ", regex=True)                 # extra spaces
         known = text.dropna()
         spelling = known.groupby(known.str.lower()).agg(lambda s: s.mode().iloc[0]) # most common spelling
         tidy = text.str.lower().map(spelling)                                       # "sunny" / "SUNNY" -> "Sunny"
@@ -111,7 +111,6 @@ def data_clean(df_load, outlier_action="report"):
         print("No missing values found.")
     else:
         print(pd.DataFrame({"missing": missing, "percent": (missing / len(df_clean) * 100).round(2)}).to_string())
-        # Without a date or the target the row cannot be used, so it goes; the rest are filled
         n_before = len(df_clean)
         df_clean = df_clean.dropna(subset=[DATE_COL, TARGET]).reset_index(drop=True)
         if len(df_clean) < n_before:

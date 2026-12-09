@@ -28,7 +28,6 @@ PARAM_GRID_XGB = {
 }
 
 def _to_float32(X):
-    # Plain float32 arrays instead of DataFrames (avoids XGBoost's pandas/columnar path)
     return np.asarray(X, dtype=np.float32)
 
 # ─────────────────────────────────────────────
@@ -52,7 +51,7 @@ def train_xgboost_base():
         "xgboost": {
             "train_metrics": evaluate_model(y_train, train_pred_xgb),
             "test_metrics": evaluate_model(y_test, test_pred_xgb),
-            "cv": cv_evaluate(xgb_model, X_train, y_train, CV),   # same folds as the tuned search, so the CV RMSE is comparable
+            "cv": cv_evaluate(xgb_model, X_train, y_train, CV),
             "timing": {"fit_seconds": fit_seconds, "predict_ms_per_1000": predict_speed(xgb_model, X_test)}
         }
     }

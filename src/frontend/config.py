@@ -38,12 +38,11 @@ class VariantSpec:
         return f"{self.family} ({self.version})"
 
     @property
-    def file(self):                # same attribute name as ModelSpec, so LoadedModel accepts both
+    def file(self):             # same attribute name as ModelSpec, so LoadedModel accepts both
         return self.model_file
 
 
 def _variants():
-    # family, folder / result key, default file stem, tuned file stem (the tuned stem is also the plot prefix)
     table = [
         ("SVR", "svr", "svr_base", "svr_tuned"),
         ("Random Forest", "random_forest", "random_forest_base", "random_forest_tuned"),
@@ -55,7 +54,6 @@ def _variants():
         outputs = MODEL_DIR / key / "outputs"
         out.append(VariantSpec(family, "Default", key, outputs / f"{base_stem}.joblib", outputs / f"{key}_base_results.json", None))
         out.append(VariantSpec(family, "Tuned", key, outputs / f"{tuned_stem}.joblib", outputs / f"{key}_tuned_results.json", tuned_stem))
-    # The Linear Regression baseline is a single model (no default / tuned pair): the other models are compared against it
     lr = MODEL_DIR / "linear_regression" / "outputs"
     out.insert(0, VariantSpec("Linear Regression", "Baseline", "linear_regression", lr / "linear_regression_baseline.joblib",
                               lr / "linear_regression_baseline_results.json", "linear_regression_baseline"))

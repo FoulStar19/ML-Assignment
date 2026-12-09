@@ -120,7 +120,7 @@ def main():
     generate_model_plots(
         best_mlp, "mlp_tuned", X_train, y_train, X_test, y_test, OUTPUT_DIR,
         feature_names=feature_names,
-        importances=None,                                        # MLP has no built-in importances (permutation is used)
+        importances=None, # MLP has no built-in importances (permutation is used)
         loss_curves=(best_mlp.regressor_.loss_curve_, None, "Epochs", "Training loss (on the scaled target)"),   # training loss per epoch
         validation_param=("regressor__alpha", [0.0001, 0.001, 0.01, 0.1, 1.0]),
         meta_test=meta_test,

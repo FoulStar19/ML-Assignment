@@ -23,7 +23,6 @@ class PipelineError(Exception):
 
 
 def _stage(label, fn, *args, **kwargs):
-    """Run one stage; any error is reported with the name of the stage instead of a bare traceback."""
     try:
         return fn(*args, **kwargs)
     except Exception as e:

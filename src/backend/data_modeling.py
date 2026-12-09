@@ -19,7 +19,7 @@ NON_FEATURE_COLS = [TARGET, DATE_COL] + STOCK_COLS  # in train.csv / test.csv bu
 TEST_FRACTION = 0.30                                # most recent 30% of dates
 SEED = 42                                           # random seed used by every model
 CV = TimeSeriesSplit(n_splits=5)                    # cross-validation used by every model: each fold trains on the past and validates on the next block of dates
-N_ITER = 20                                         # random combinations tried by RandomizedSearchCV
+N_ITER = 30                                         # random combinations tried by RandomizedSearchCV (raise it for a wider search; training time grows with it)
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODEL_DATA_DIR = os.path.join(ROOT_DIR, "data", "processed")

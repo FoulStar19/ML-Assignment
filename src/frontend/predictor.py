@@ -107,3 +107,41 @@ def variant_predictions(name, model_mtime, data_stamp, _X):
 def predict_variant(spec, X, data_stamp) -> np.ndarray:
     """Predictions of one default / tuned model on the test rows (cached; `data_stamp` = test file time stamp)."""
     return variant_predictions(spec.name, spec.model_file.stat().st_mtime, data_stamp, X)
+
+
+def _level_for(profile, kind):
+    """Function date -> typical `kind` ("footfall" / "marketing") for that day of the year (per month if no daily profile)."""
+    by_day, by_month = profile.get(f"{kind}_by_day"), profile[f"{kind}_by_month"]
+    return (lambda day: by_day[pd.Timestamp(day).strftime("%m-%d")]) if by_day else (lambda day: by_month[pd.Timestamp(day).month])
+
+
+def _planned_discount(day, promos):
+    """Discount % of the planned promotion window that covers `day` (the highest one if windows overlap), or None."""
+    hits = [int(p["discount"]) for p in (promos or []) if p["start"] <= day <= p["end"]]
+    return max(hits) if hits else None
+
+
+def forecast_daily(values, start, n_days, model, profile, promos=None) -> np.ndarray:
+    """Expected units for each of `n_days` days from `start`.
+
+    `promos` = optional planned promotion windows, a list of {"start": Timestamp, "end": Timestamp, "discount": int} (both ends
+    included). On a day inside a window the discount is the window's, and a promotion is running (the same rule as the rest of
+    the dashboard: a discount means a promotion; the Promotion toggle keeps it on at 0%). Outside the windows the scenario's own
+    discount and promotion apply, as before."""
+    start = pd.Timestamp(start)
+    days = [start + pd.Timedelta(days=d) for d in range(n_days)]
+    ff, mk = _level_for(profile, "footfall"), _level_for(profile, "marketing")      # typical footfall / marketing of each calendar day
+    rows = []
+    for day in days:
+        for holiday in (False, True):
+            v = {**values, "month": day.month, "holiday": holiday,
+                 "footfall": values["footfall"] * ff(day) / ff(start),
+                 "marketing": values["marketing"] * mk(day) / mk(start)}
+            planned = _planned_discount(day, promos)
+            if planned is not None:
+                v["discount"] = planned
+                v["promotion"] = planned > 0 or bool(values.get("promo_toggle", False))
+            rows.append(build_inputs(**v))
+    pred = model.predict(encode(pd.concat(rows, ignore_index=True))).reshape(n_days, 2)
+    p = np.array([profile["holiday_prob"][day.strftime("%m-%d")] for day in days])
+    return (1 - p) * pred[:, 0] + p * pred[:, 1]

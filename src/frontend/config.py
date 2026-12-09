@@ -1,19 +1,17 @@
-"""Paths, model list and default inventory rules for the dashboard. Column names come from the backend code."""
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-ROOT_DIR = Path(__file__).resolve().parents[2]          # src/frontend/config.py -> project root
-for p in (ROOT_DIR, ROOT_DIR / "src" / "backend"):       # so `data_modeling` and `model.*` can be imported
+ROOT_DIR = Path(__file__).resolve().parents[2]          
+for p in (ROOT_DIR, ROOT_DIR / "src" / "backend"):       
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-import src.backend.data_modeling as _dm  # noqa: E402
-from src.backend.data_modeling import DATE_COL, FEATURES, STOCK_COLS, TARGET, get_feature_columns  # noqa: E402,F401
-
+import src.backend.data_modeling as _dm  
+from src.backend.data_modeling import DATE_COL, FEATURES, STOCK_COLS, TARGET, get_feature_columns  
 TRAIN_FILE, TEST_FILE, PREPROCESSOR_FILE = Path(_dm.TRAIN_FILE), Path(_dm.TEST_FILE), Path(_dm.PREPROCESSOR_FILE)
-N_ITER, SEED, CV_FOLDS = _dm.N_ITER, _dm.SEED, _dm.CV.n_splits     # tuning settings shared by every model script
+N_ITER, SEED, CV_FOLDS = _dm.N_ITER, _dm.SEED, _dm.CV.n_splits     
 
 
 PROCESSED_FILE = ROOT_DIR / "data" / "processed" / "retail_store_inventory_processed.csv"
@@ -22,14 +20,12 @@ MODEL_DIR = ROOT_DIR / "model"
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """A model of the sidebar / Predict tab: the saved (tuned or baseline) file of one algorithm."""
     name: str
     file: Path
 
 
 @dataclass(frozen=True)
 class VariantSpec:
-    """One saved model for the Model comparison tab: an algorithm (family) in its Default or Tuned version."""
     family: str                 # "Random Forest"
     version: str                # "Default" | "Tuned"
     result_key: str             # key inside the *_results.json file
@@ -68,8 +64,6 @@ def _variants():
 
 VARIANTS = _variants()     # 4 algorithms x (default, tuned) + the Linear Regression baseline = 9 models
 
-# Models of the sidebar and the Predict tab: the tuned version of each algorithm and the baseline. They are the same
-# saved files that the Model comparison tab scores, so every model is saved once and the numbers match what is used.
 MODELS = [ModelSpec(v.family, v.model_file) for v in VARIANTS if v.version in ("Tuned", "Baseline")]
 
 # Default inventory rules (all adjustable in the sidebar)

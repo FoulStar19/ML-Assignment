@@ -107,3 +107,26 @@ def variant_predictions(name, model_mtime, data_stamp, _X):
 def predict_variant(spec, X, data_stamp) -> np.ndarray:
     """Predictions of one default / tuned model on the test rows (cached; `data_stamp` = test file time stamp)."""
     return variant_predictions(spec.name, spec.model_file.stat().st_mtime, data_stamp, X)
+
+
+# ─────────────────────────────────────────────
+# Daily demand forecast for a scenario (used by the seasonality check; same inputs as the rolling evaluation's "estimated" mode)
+# ─────────────────────────────────────────────
+def forecast_daily(values, start, days, model: LoadedModel, profile) -> np.ndarray:
+    """Predicted units per day for `days` days from `start`, for one scenario (`values` as in build_inputs).
+
+    Price, discount, promotion, weather and store type stay as given. For each day the month is that day's, footfall and marketing
+    are the typical value of that calendar day (`profile`, see data.seasonal_profile), and the holiday flag is blended by that day's
+    holiday probability: (1 - p) x prediction with Holiday = 0 + p x prediction with Holiday = 1."""
+    dates = pd.date_range(start, periods=days)
+    rows = {0: [], 1: []}
+    p_holiday = np.empty(len(dates))
+    for i, d in enumerate(dates):
+        md = d.strftime("%m-%d")
+        p_holiday[i] = float(profile["holiday"][md])
+        for flag in (0, 1):
+            rows[flag].append(build_inputs(**{**values, "month": d.month, "footfall": profile["footfall"][md],
+                                              "marketing": profile["marketing"][md], "holiday": bool(flag)}))
+    pred0 = model.predict(encode(pd.concat(rows[0], ignore_index=True)))
+    pred1 = model.predict(encode(pd.concat(rows[1], ignore_index=True)))
+    return (1 - p_holiday) * pred0 + p_holiday * pred1

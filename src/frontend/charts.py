@@ -301,3 +301,29 @@ def confusion_matrix(conf):
         text=alt.Text("Records:Q", format=","),
         color=alt.condition(alt.datum.Records > float(d["Records"].max()) * 0.5, alt.value("white"), alt.value("black")))
     return (heat + text).properties(height=220)
+
+
+# ─────────────────────────────────────────────
+# Weekly totals vs the month-of-year baseline (Model comparison tab)
+# ─────────────────────────────────────────────
+CALENDAR = "Month-of-year average"
+WEEKLY_SCALE = alt.Scale(domain=["Default", "Tuned", "Baseline", CALENDAR], range=["#9aa5b1", "#2a7ab0", "#e0a030", "#8e5ea2"])
+
+
+def weekly_wape_bar(df):
+    """One bar per model: weekly-total WAPE (df needs Variant, Kind and 'Window WAPE %'). The calendar baseline is purple."""
+    base = alt.Chart(df).encode(y=alt.Y("Variant:N", sort="x", title=None),
+                                x=alt.X("Window WAPE %:Q", title="Weekly-total WAPE % (lower is better)"),
+                                color=alt.Color("Kind:N", scale=WEEKLY_SCALE, legend=alt.Legend(orient="bottom", title=None)))
+    labels = base.mark_text(align="left", dx=3).encode(text=alt.Text("Window WAPE %:Q", format=".2f"), color=alt.value("#888888"))
+    return (base.mark_bar() + labels).properties(height=max(120, 28 * len(df) + 40))
+
+
+def weekly_totals_line(long, series):
+    """Weekly totals over the test period (long table: Start, Series, Units); `series` = names in the order actual, model, calendar."""
+    return (alt.Chart(long).mark_line()
+            .encode(x=alt.X("Start:T", title=None), y=alt.Y("Units:Q", title="Units per 7-day window", scale=alt.Scale(zero=False)),
+                    color=alt.Color("Series:N", scale=alt.Scale(domain=series, range=["black", "#2a7ab0", "#8e5ea2"]),
+                                    legend=alt.Legend(orient="bottom", title=None)),
+                    tooltip=["Series", alt.Tooltip("Start:T", format="%d %b %Y"), alt.Tooltip("Units:Q", format=",.0f")])
+            .properties(height=260))

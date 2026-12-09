@@ -1,5 +1,5 @@
 """Rule-based inventory recommender: predicted demand vs. stock on hand. Pure functions, no Streamlit."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -15,6 +15,13 @@ class Rules:
     overstock_days: int = OVERSTOCK_DAYS
     target_days: int = TARGET_DAYS
     high_demand_units: float = 47.0        # set from the sales history (HIGH_DEMAND_PCT percentile)
+    safety_margin: float = 0.0             # % added to the predicted daily units before cover / order quantities are worked out
+                                           # (the models under-predict, so 10 means "plan for 10% more demand than predicted")
+
+
+def planning_demand(pred, rules: "Rules"):
+    """Predicted daily units plus the safety margin: the demand that cover, order quantities and reorder dates are based on."""
+    return np.asarray(pred, dtype=float) * (1 + rules.safety_margin / 100)
 
 
 def high_demand_threshold(sales, pct=HIGH_DEMAND_PCT) -> float:
@@ -26,14 +33,17 @@ def assess(pred, inventory, rules: Rules) -> pd.DataFrame:
 
     Days of cover = stock / predicted daily units. Below `understock_days` -> understocking,
     above `overstock_days` -> overstocking, otherwise sufficient. Replenish / trim to `target_days` of cover.
+    The predicted units are first raised by `rules.safety_margin` %; the high-demand flag still uses the raw prediction,
+    because its threshold comes from real sales.
     Priority (0-100): understocking 50-100 (the lower the cover, the higher), overstocking 0-50
     (the larger the excess, the higher), sufficient 0; high-demand items get +10.
     """
     pred = np.asarray(pred, dtype=float)
     inv = np.asarray(inventory, dtype=float)
-    cover = inv / np.maximum(pred, 0.5)
+    need = planning_demand(pred, rules)                       # prediction + safety margin
+    cover = inv / np.maximum(need, 0.5)
     status = np.select([cover < rules.understock_days, cover > rules.overstock_days], [UNDER, OVER], OK)
-    target_units = pred * rules.target_days
+    target_units = need * rules.target_days
     order_qty = np.where(status == UNDER, np.ceil(np.maximum(target_units - inv, 0)), 0).astype(int)
     excess = np.where(status == OVER, np.floor(np.maximum(inv - target_units, 0)), 0).astype(int)
     high = pred >= rules.high_demand_units
@@ -69,7 +79,8 @@ def evaluate_recommendations(actual, pred, inventory, rules: Rules) -> dict:
     actual = np.asarray(actual, dtype=float)
     pred = np.asarray(pred, dtype=float)
     inv = np.asarray(inventory, dtype=float)
-    truth, made = assess(actual, inv, rules), assess(pred, inv, rules)
+    # Hindsight uses the units that really sold, so the safety margin (a hedge against forecast error) is applied to the forecast only
+    truth, made = assess(actual, inv, replace(rules, safety_margin=0.0)), assess(pred, inv, rules)
     right, said = truth["Status"].to_numpy(), made["Status"].to_numpy()
     order = [UNDER, OVER, OK]
 
@@ -122,7 +133,7 @@ def suggest_promotion(base_pred, inventory, current_discount, discount_levels, p
     cur = int(current_discount)
     levels = [cur] + sorted({int(d) for d in discount_levels if int(d) > cur})
     preds = np.array([float(base_pred)] + [float(predict_at(d)) for d in levels[1:]])
-    cover = float(inventory) / np.maximum(preds, 0.5)               # same definition as assess()
+    cover = float(inventory) / np.maximum(planning_demand(preds, rules), 0.5)   # same definition as assess() (with the safety margin)
 
     chosen, reason = 0, "max_already"
     if len(levels) > 1:
@@ -166,10 +177,10 @@ class ReplenishPlan:
 def plan_replenishment(pred, inventory, rules: Rules, lead_time_days) -> ReplenishPlan:
     """When to place the next order so it arrives as stock reaches the understocking limit.
 
-    Assumes demand stays at `pred` units per day. Order date = (days until cover hits `understock_days`) - lead time;
+    Assumes demand stays at `pred` units per day plus the safety margin. Order date = (days until cover hits `understock_days`) - lead time;
     quantity = enough to bring the stock on arrival back up to `target_days` of cover.
     """
-    p, inv, lead = max(float(pred), 0.5), float(inventory), int(lead_time_days)   # 0.5 floor as in assess()
+    p, inv, lead = max(float(planning_demand(pred, rules)), 0.5), float(inventory), int(lead_time_days)   # 0.5 floor as in assess()
     days_to_limit = inv / p - rules.understock_days
     days_to_order = days_to_limit - lead
     order_now = days_to_order <= 0
@@ -182,3 +193,34 @@ def plan_replenishment(pred, inventory, rules: Rules, lead_time_days) -> Repleni
     projection = pd.DataFrame({"Day": t, "Stock": np.round(np.maximum(stock, 0), 1)})
     return ReplenishPlan(round(days_to_limit, 1), order_day, arrival_day, order_now, inv - p * arrival_day < 0,
                          int(round(stock_at_arrival)), order_qty, p * rules.understock_days, projection)
+
+
+def plan_replenishment_seasonal(daily, inventory, rules: Rules, lead_time_days) -> ReplenishPlan:
+    """Same plan as `plan_replenishment`, but demand follows a day-by-day forecast (`daily` = predicted units for day 0, 1, 2 ...)
+    instead of staying flat, so a coming peak (e.g. November / December) brings the order date forward.
+
+    The safety margin is applied to every day. Beyond the end of the forecast, demand stays at its last 14-day average."""
+    d = np.maximum(planning_demand(daily, rules), 0.5)
+    n = len(d)
+    tail = float(d[-14:].mean())
+    cum = np.concatenate([[0.0], np.cumsum(d)])                    # cum[t] = units sold during the first t days
+
+    def used(t):                                                   # units sold in the first t days (t may be fractional)
+        t = np.asarray(t, dtype=float)
+        return np.interp(np.minimum(t, n), np.arange(n + 1), cum) + np.maximum(t - n, 0) * tail
+
+    inv, lead, under = float(inventory), int(lead_time_days), rules.understock_days
+    runs_out = float(np.interp(inv, cum, np.arange(n + 1))) if inv <= cum[-1] else n + (inv - cum[-1]) / tail
+    days_to_limit = runs_out - under                               # day on which cover falls to `understock_days`
+    days_to_order = days_to_limit - lead
+    order_now = days_to_order <= 0
+    order_day = 0 if order_now else int(np.floor(days_to_order))
+    arrival_day = order_day + lead
+    stock_at_arrival = max(inv - float(used(arrival_day)), 0.0)
+    order_qty = int(np.ceil(max(float(used(arrival_day + rules.target_days) - used(arrival_day)) - stock_at_arrival, 0)))
+    limit_units = float(used(arrival_day + under) - used(arrival_day))
+    t = np.arange(int(max(arrival_day + 10, 14)) + 1)
+    stock = np.where(t < arrival_day, inv - used(t), stock_at_arrival + order_qty - (used(t) - used(arrival_day)))
+    projection = pd.DataFrame({"Day": t, "Stock": np.round(np.maximum(stock, 0), 1)})
+    return ReplenishPlan(round(days_to_limit, 1), order_day, arrival_day, order_now, inv - float(used(arrival_day)) < 0,
+                         int(round(stock_at_arrival)), order_qty, limit_units, projection)

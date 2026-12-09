@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from .config import VARIANTS
+from .config import ROLLING_SUMMARY_FILE, ROLLING_WINDOWS_FILE, VARIANTS
 from model.evaluation import METRIC_ORDER as METRICS, LOWER_IS_BETTER, METRIC_FORMAT   # defined once, in the model code
 
 # R² is higher-is-better, Bias is best closest to 0; MAPE / WAPE are already in percent
@@ -110,3 +110,27 @@ def fmt_value(v):
     if isinstance(v, float):
         return f"{v:g}"
     return str(v)
+
+
+def load_rolling():
+    """(summary, windows) saved by model/rolling_evaluation.py (weekly totals, both input modes), or (None, None) if not run yet."""
+    if not (ROLLING_SUMMARY_FILE.exists() and ROLLING_WINDOWS_FILE.exists()):
+        return None, None
+    try:
+        return pd.read_csv(ROLLING_SUMMARY_FILE), pd.read_csv(ROLLING_WINDOWS_FILE, parse_dates=["Start"])
+    except (OSError, ValueError):
+        return None, None
+
+
+def suggested_margin(summary, family, inputs="estimated"):
+    """(weekly bias %, safety margin %) for the tuned (or baseline) model of `family`, or None.
+
+    Bias = (predicted - actual) / actual over the weekly windows. If it is negative (under-prediction), the margin that cancels
+    it is 1 / (1 + bias) - 1; a model that does not under-predict gets 0."""
+    if summary is None:
+        return None
+    rows = summary[(summary["Inputs"] == inputs) & summary["Variant"].isin([f"{family} (Tuned)", f"{family} (Baseline)"])]
+    if rows.empty:
+        return None
+    bias = float(rows["Window bias %"].iloc[0])
+    return bias, (int(round((1 / (1 + bias / 100) - 1) * 100)) if bias < 0 else 0)

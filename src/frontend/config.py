@@ -18,6 +18,8 @@ N_ITER, SEED, CV_FOLDS = _dm.N_ITER, _dm.SEED, _dm.CV.n_splits     # tuning sett
 
 PROCESSED_FILE = ROOT_DIR / "data" / "processed" / "retail_store_inventory_processed.csv"
 MODEL_DIR = ROOT_DIR / "model"
+ROLLING_SUMMARY_FILE = MODEL_DIR / "comparison" / "rolling_summary_h7_s7.csv"     # written by model/rolling_evaluation.py
+ROLLING_WINDOWS_FILE = MODEL_DIR / "comparison" / "rolling_windows_h7_s7.csv"
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ UNDERSTOCK_DAYS = 14     # stock covers fewer days of predicted demand than this
 OVERSTOCK_DAYS = 40      # stock covers more days than this -> overstocking
 TARGET_DAYS = 21         # replenish up to / trim down to this many days of cover
 HIGH_DEMAND_PCT = 90     # "high demand" = predicted units above this percentile of past sales
+SAFETY_MARGIN_PCT = 0    # % added to predicted demand before cover is worked out (the models under-predict; see "Window bias %"
+                         # in model/comparison/rolling_summary_*.csv for how much). 0 = off
 
 STATUS_COLORS = {"Understocking": "#d62728", "Overstocking": "#ff7f0e", "Sufficient stock": "#2ca02c"}
 STATUS_ICONS = {"Understocking": "🔴", "Overstocking": "🟠", "Sufficient stock": "🟢"}

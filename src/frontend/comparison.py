@@ -151,7 +151,65 @@ def comparison_tab(meta, X, y, rules=None):
 
     _scores_section(scores)
     st.divider()
+    _weekly_section()
+    st.divider()
     _detail_section(scores, meta, X, y, rules)
+
+
+# ─────────────────────────────────────────────
+# Weekly totals: do the models beat the calendar alone? (from model/rolling_evaluation.py)
+# ─────────────────────────────────────────────
+def _weekly_section():
+    st.markdown("### 📅 Weekly totals vs the calendar")
+    summary, windows = results.load_rolling()
+    if summary is None:
+        st.info("The weekly-total scores are not available yet. Run `python src/backend/pipeline.py` "
+                "(or `python model/rolling_evaluation.py`) to create them.")
+        return
+    labels = {"estimated": "Estimated inputs (honest forecast)", "actual": "Actual inputs (optimistic)"}
+    modes = [m for m in labels if m in set(summary["Inputs"])]
+    mode = st.radio("Inputs", modes, horizontal=True, format_func=labels.get,
+                    help="Estimated: footfall, marketing and holidays replaced by the typical value of each calendar day, as the "
+                         "reorder forecast does. Actual: the real values of each test row.")
+    s = summary[summary["Inputs"] == mode].copy()
+    s["Kind"] = np.where(s["Variant"].str.startswith(charts.CALENDAR), charts.CALENDAR, s["Version"])
+    s = s.sort_values("Window WAPE %").reset_index(drop=True)
+    cal, models = s[s["Kind"] == charts.CALENDAR], s[s["Kind"] != charts.CALENDAR]
+    if cal.empty or models.empty:
+        st.info("The saved weekly results have no calendar baseline; re-run `python model/rolling_evaluation.py`.")
+        return
+    season, top = float(cal["Window WAPE %"].iloc[0]), models.iloc[0]
+    gap = season - float(top["Window WAPE %"])
+    verdict = (f"**{top['Variant']}** has the lowest weekly-total error ({top['Window WAPE %']:.2f}% WAPE) against "
+               f"{season:.2f}% for the month-of-year average, a lead of {gap:+.2f} points.")
+    if gap > 0.5:
+        st.success(verdict)
+    elif gap > 0:
+        st.info(verdict + " That is roughly level: the models add little over the calendar on aggregate demand.")
+    else:
+        st.warning(f"No model beats the calendar alone on weekly totals (best: {top['Variant']}, {top['Window WAPE %']:.2f}% vs {season:.2f}%).")
+    cards([("Best model", top["Variant"], f"{int(top['Rolls'])} weekly windows"),
+           ("Weekly WAPE", f"{top['Window WAPE %']:.2f}%", f"calendar baseline {season:.2f}%"),
+           ("Weekly bias", f"{top['Window bias %']:+.2f}%", "negative = under-predicts"),
+           ("Worst week", f"{top['Worst window error %']:.1f}%", "largest single-window error")])
+
+    left, right = st.columns([1, 1.2], gap="large")
+    with left:
+        st.altair_chart(charts.weekly_wape_bar(s), **STRETCH)
+    with right:
+        w = windows[(windows["Inputs"] == mode) & windows["Variant"].isin([top["Variant"], cal["Variant"].iloc[0]])]
+        names = ["Actual", top["Variant"], "Month-of-year average"]
+        long = pd.concat([w[w["Variant"] == top["Variant"]].assign(Series="Actual", Units=lambda d: d["Actual"]),
+                          w[w["Variant"] == top["Variant"]].assign(Series=top["Variant"], Units=lambda d: d["Predicted"]),
+                          w[w["Variant"] == cal["Variant"].iloc[0]].assign(Series="Month-of-year average", Units=lambda d: d["Predicted"])])
+        st.altair_chart(charts.weekly_totals_line(long[["Start", "Series", "Units"]], names), **STRETCH)
+    st.dataframe(s[["Variant", "Window WAPE %", "Window bias %", "Worst window error %", "Naive WAPE %"]], hide_index=True, **STRETCH,
+                 column_config={c: st.column_config.NumberColumn(c, format="%.2f") for c in
+                                ["Window WAPE %", "Window bias %", "Worst window error %", "Naive WAPE %"]})
+    st.caption("Each 7-day window adds up the predicted and actual units of every transaction in it. The month-of-year average predicts the "
+               "training average of that calendar month for every row, using no price, discount or footfall, so it shows how much of the "
+               "pattern is seasonality alone. A model is worth its complexity only if it clearly beats it; the per-item advantage "
+               "(which product in which store needs stock) is not measured by this table.")
 
 
 # ─────────────────────────────────────────────

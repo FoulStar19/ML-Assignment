@@ -98,3 +98,22 @@ def latest_store_type(store, product, category, subcategory):
     sel = df[(df["Store_ID"] == store) & (df["Product_ID"] == product)
              & (df["Product_Category"] == category) & (df["Product_Subcategory"] == subcategory)]
     return None if sel.empty else sel.sort_values(DATE_COL).iloc[-1]["Store_Type"]
+
+
+@st.cache_data
+def seasonal_profile():
+    """Typical holiday share, footfall and marketing spend of each calendar day ("%m-%d" -> value), from the whole history.
+
+    Used to fill in the conditions of future days that are not known yet. Smoothed over a few days (wrapping round the year end),
+    the same method as `by_calendar_day` in model/rolling_evaluation.py."""
+    df = load_processed()
+    md = df[DATE_COL].dt.strftime("%m-%d")
+    days = pd.date_range("2024-01-01", "2024-12-31").strftime("%m-%d")           # a leap year, so 02-29 has a slot
+
+    def smooth(col, window):
+        p = df.groupby(md)[col].mean().reindex(days).interpolate().bfill().ffill()
+        pad = window // 2
+        wrapped = pd.concat([p.iloc[-pad:], p, p.iloc[:pad]])
+        return wrapped.rolling(window, center=True).mean().iloc[pad:-pad].to_dict()
+
+    return {"holiday": smooth("Holiday", 3), "footfall": smooth("Customer_Footfall", 7), "marketing": smooth("Marketing_Spend", 7)}

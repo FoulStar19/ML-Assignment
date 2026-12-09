@@ -38,9 +38,9 @@
             "cv_folds": 5
         },
         "timing": {
-            "tuning_seconds": 44.05911129992455,
-            "fit_seconds": 0.39997315406799316,
-            "predict_ms_per_1000": 0.8129508927629105
+            "tuning_seconds": 45.019869200004905,
+            "fit_seconds": 0.35627007484436035,
+            "predict_ms_per_1000": 0.6236257147463925
         }
     }
 }

@@ -1,4 +1,5 @@
 import argparse
+import importlib
 import os
 import sys
 
@@ -30,7 +31,16 @@ def _stage(label, fn, *args, **kwargs):
         raise PipelineError(f"{label} failed: {type(e).__name__}: {e}") from e
 
 
-def run_pipeline(run_training=True, outlier_action="report"):
+def _optional_stage(label, module, func, *args, **kwargs):
+    """Run a diagnostic stage (not needed by the dashboard). If it fails, say so and carry on instead of stopping the pipeline."""
+    try:
+        return getattr(importlib.import_module(module), func)(*args, **kwargs)
+    except Exception as e:
+        print(f"\n[WARNING] {label} failed and was skipped: {type(e).__name__}: {e}\n")
+
+
+def run_pipeline(run_training=True, outlier_action="report", skip_models=(), run_rolling=True, run_seasonality=True,
+                 run_daily_series=True):
     # Create the output folder if it doesn't exist yet - just in case
     os.makedirs(PROCESSED_DATA_DIR, exist_ok=True)
 
@@ -65,7 +75,7 @@ def run_pipeline(run_training=True, outlier_action="report"):
     # ─────────────────────────────────────────────
     if run_training:
         from data_training import train_models
-        all_results = _stage("Model training", train_models)
+        all_results = _stage("Model training", train_models, skip=skip_models)
 
         # ─────────────────────────────────────────────
         # 7. COMPARE ALL MODELS
@@ -73,15 +83,44 @@ def run_pipeline(run_training=True, outlier_action="report"):
         from model.evaluation import compare_all_models
         _stage("Model comparison", compare_all_models, all_results, output_dir=MODEL_COMPARISON_DIR)
 
+        # ─────────────────────────────────────────────
+        # 8. ROLLING EVALUATION (weekly totals, next to the daily scores above)
+        # ─────────────────────────────────────────────
+        if run_rolling:
+            from model.rolling_evaluation import run_rolling_evaluation
+            _stage("Rolling evaluation", run_rolling_evaluation)
+
+        # ─────────────────────────────────────────────
+        # 9. SEASONALITY CHECK (does the dashboard's reorder forecast show the Nov/Dec bump?)
+        # ─────────────────────────────────────────────
+        if run_seasonality:
+            _optional_stage("Seasonality check", "model.forecast_seasonality_check", "run_seasonality_check")
+
+        # ─────────────────────────────────────────────
+        # 10. DAILY-SERIES EXPERIMENT (appendix; runs after the rolling evaluation so it can print that table next to its own)
+        # ─────────────────────────────────────────────
+        if run_daily_series:
+            _optional_stage("Daily-series experiment", "model.daily_series_experiment", "run_daily_series_experiment")
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Load -> clean -> transform -> split/encode -> train the models")
     parser.add_argument("--skip-training", "--skip-modeling", dest="skip_training", action="store_true",
                         help="build the processed CSV and the train/test files, but do not train the models")
+    parser.add_argument("--skip-models", nargs="+", default=[], metavar="MODEL",
+                        help="do not train these models (svr random_forest xgboost mlp); their saved results are reused in the comparison")
+    parser.add_argument("--skip-rolling", action="store_true",
+                        help="do not run the rolling-window evaluation (weekly totals) after the model comparison")
+    parser.add_argument("--skip-seasonality", action="store_true",
+                        help="do not run the forecast seasonality check (October vs March start) after the rolling evaluation")
+    parser.add_argument("--skip-daily-series", action="store_true",
+                        help="do not run the all-items daily-series experiment (appendix)")
     parser.add_argument("--outlier-action", choices=["report", "cap"], default="report",
                         help="report outliers only (default) or cap them in the input columns")
     args = parser.parse_args()
     try:
-        run_pipeline(run_training=not args.skip_training, outlier_action=args.outlier_action)
+        run_pipeline(run_training=not args.skip_training, outlier_action=args.outlier_action, skip_models=args.skip_models,
+                     run_rolling=not args.skip_rolling, run_seasonality=not args.skip_seasonality,
+                     run_daily_series=not args.skip_daily_series)
     except PipelineError as e:
         print(f"\n[ERROR] {e}")
         sys.exit(1)

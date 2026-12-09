@@ -9,12 +9,14 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from . import charts, data, predictor, recommender as rec
+from . import charts, data, predictor, recommender as rec, results
 from .comparison import comparison_tab
 from .charts import cards
-from .config import (MODELS, TEST_FILE, DATE_COL, HIGH_DEMAND_PCT, OVERSTOCK_DAYS, STATUS_COLORS, STATUS_ICONS, TARGET,
-                     TARGET_DAYS, UNDERSTOCK_DAYS)
+from .config import (MODELS, TEST_FILE, DATE_COL, HIGH_DEMAND_PCT, OVERSTOCK_DAYS, SAFETY_MARGIN_PCT, STATUS_COLORS, STATUS_ICONS,
+                     TARGET, TARGET_DAYS, UNDERSTOCK_DAYS)
 from model.evaluation import evaluate_model     # same metric code as the training scripts (config puts the project root on sys.path)
+
+REORDER_HORIZON = 180                  # days of seasonal forecast behind the reorder plan (demand stays flat after that)
 
 try:                                   # newer Streamlit uses width="stretch"; older versions use use_container_width
     import inspect
@@ -68,8 +70,20 @@ def sidebar(models, y_all, test_dates):
     over = st.sidebar.slider("Overstocking if cover is above (days)", under + 5, 120, max(OVERSTOCK_DAYS, under + 5))
     target = st.sidebar.slider("Replenish / trim to (days of cover)", under, over, min(max(TARGET_DAYS, under), over))
     pct = st.sidebar.slider("High demand = top percentile of past sales", 50, 99, HIGH_DEMAND_PCT)
-    rules = rec.Rules(under, over, target, rec.high_demand_threshold(y_all, pct))
-    st.sidebar.caption(f"Days of cover = stock ÷ predicted daily units. High demand = at least {rules.high_demand_units:.0f} units.")
+    st.session_state.setdefault("safety_margin", SAFETY_MARGIN_PCT)
+    margin = st.sidebar.slider("Safety margin on predicted demand (%)", 0, 50, key="safety_margin",
+                               help="The models tend to under-predict. This adds the chosen % to every predicted daily demand before days of "
+                                    "cover, order quantities and reorder dates are worked out. 0 = use the prediction as it is.")
+    suggestion = results.suggested_margin(results.load_rolling()[0], spec.name)
+    if suggestion and suggestion[1] > 0:
+        st.sidebar.caption(f"{spec.name} under-predicts weekly totals by {abs(suggestion[0]):.1f}% on the test period "
+                           f"(rolling evaluation); a margin of about {suggestion[1]}% cancels that.")
+        st.sidebar.button(f"Use {min(suggestion[1], 50)}%", on_click=st.session_state.update,
+                          kwargs={"safety_margin": min(suggestion[1], 50)})
+    rules = rec.Rules(under, over, target, rec.high_demand_threshold(y_all, pct), float(margin))
+    st.sidebar.caption(f"Days of cover = stock ÷ predicted daily units"
+                       + (f" × (1 + {margin}% safety margin)" if margin else "")
+                       + f". High demand = at least {rules.high_demand_units:.0f} units (judged on the prediction itself).")
 
     st.sidebar.subheader("Overview period")
     lo, hi = test_dates.min().date(), test_dates.max().date()
@@ -174,7 +188,8 @@ def overview_tab(meta, X, spec, rules, period):
             "High_Demand": st.column_config.CheckboxColumn("High demand"),
             "Priority": st.column_config.ProgressColumn("Priority", min_value=0, max_value=100, format="%.0f"),
             "Product_Category": "Category", "Product_Subcategory": "Subcategory", "Store_ID": "Store", "Product_ID": "Product"})
-        st.caption(f"Showing the top {min(top_n, n):,} of {n:,} records. Predictions: {spec.name}, on the held-out test period.")
+        st.caption(f"Showing the top {min(top_n, n):,} of {n:,} records. Predictions: {spec.name}, on the held-out test period."
+                   + (f" Cover, status and order quantities include a {rules.safety_margin:g}% safety margin; Predicted units do not." if rules.safety_margin else ""))
 
     with t_group:
         by = st.radio("Group by", ["Store", "Category", "Subcategory"], horizontal=True)
@@ -258,13 +273,15 @@ def predict_tab(models, spec, rules):
         m1.metric("Demand (units/day)", f"{pred:.1f}")
         m2.metric("Stock on hand", f"{inventory:,}")
         m3.metric("Days of cover", f"{res['Cover_Days']:.1f}")
+        if rules.safety_margin:
+            st.caption(f"Cover is based on {float(rec.planning_demand(pred, rules)):.1f} units/day: the prediction plus a {rules.safety_margin:g}% safety margin.")
 
         # Tab names are fixed so the selected tab does not jump back when an input changes.
         t_stock, t_promo, t_reorder, t_models = st.tabs(["📦 Stock & demand", "🏷️ Promotion", "📅 Reorder", "🧮 Models"])
 
         with t_stock:
             st.markdown("**Stock vs demand**")
-            st.altair_chart(charts.stock_vs_demand(inventory, pred, rules), **STRETCH)
+            st.altair_chart(charts.stock_vs_demand(inventory, float(rec.planning_demand(pred, rules)), rules), **STRETCH)
             st.markdown("**What if the discount changes?**")
             sweep = []
             for d in lk["discounts"]:
@@ -283,7 +300,12 @@ def predict_tab(models, spec, rules):
                 st.info(f"Stock is already below the {rules.understock_days}-day limit, so the advice is to replenish now "
                         f"(see the recommendation above).")
             else:
-                replenish_panel(pred, inventory, date, rules, res)
+                seasonal = st.toggle("Use the seasonal forecast", value=True, key="reorder_seasonal",
+                                     help="On: demand follows the model's day-by-day forecast, so a coming peak brings the order date forward. "
+                                          "Off: demand stays at today's prediction.")
+                daily = (predictor.forecast_daily(values, pd.Timestamp(date), REORDER_HORIZON, model, data.seasonal_profile())
+                         if seasonal else None)
+                replenish_panel(pred, inventory, date, rules, res, daily)
 
         with t_models:
             st.markdown("**Compare with the other models**")
@@ -353,12 +375,13 @@ def promo_panel(pred, inventory, discount, price, values, model, lk, rules, res)
 # ─────────────────────────────────────────────
 # Reorder timing for sufficient / overstocked items (used inside the Predict & recommend tab)
 # ─────────────────────────────────────────────
-def replenish_panel(pred, inventory, start, rules, res):
+def replenish_panel(pred, inventory, start, rules, res, daily=None):
     """Sufficient stock: when to place the next order. Overstocking: the date before which not to reorder."""
     if res["Status"] == rec.UNDER:          # understocking already says "replenish now"
         return
     lead = int(st.session_state.get("lead_time_days", 7))
-    plan = rec.plan_replenishment(pred, inventory, rules, lead)
+    plan = (rec.plan_replenishment_seasonal(daily, inventory, rules, lead) if daily is not None
+            else rec.plan_replenishment(pred, inventory, rules, lead))
     order_date = start + dt.timedelta(days=plan.order_day)
     arrival_date = start + dt.timedelta(days=plan.arrival_day)
     over = res["Status"] == rec.OVER
@@ -381,8 +404,17 @@ def replenish_panel(pred, inventory, start, rules, res):
 
     proj = plan.projection.assign(Date=[pd.Timestamp(start) + pd.Timedelta(days=int(d)) for d in plan.projection["Day"]])
     st.altair_chart(charts.replenish_timeline(proj, plan.limit_units, order_date, arrival_date), **STRETCH)
-    st.caption(f"Assumes demand stays at the predicted {pred:.1f} units per day and the order is placed {lead} days before the limit "
-               "(set the lead time in the sidebar). Real demand varies, so treat the date as an estimate.")
+    margin_text = f" + {rules.safety_margin:g}% safety margin" if rules.safety_margin else ""
+    if daily is not None:
+        soon, first = float(np.mean(rec.planning_demand(daily[:30], rules))), float(rec.planning_demand(daily[0], rules))
+        st.caption(f"Demand follows the seasonal forecast: {soon:.1f} units/day on average over the next 30 days ({first:.1f} on day 1"
+                   f"{margin_text}). Footfall, marketing and holidays are the typical pattern of each calendar day; price, discount, "
+                   f"weather and store type are as in the scenario. The order is placed {lead} days before the limit "
+                   "(set the lead time in the sidebar). Real demand varies, so treat the date as an estimate.")
+    else:
+        st.caption(f"Assumes demand stays at {float(rec.planning_demand(pred, rules)):.1f} units per day (the prediction{margin_text}) "
+                   f"and the order is placed {lead} days before the limit (set the lead time in the sidebar). "
+                   "Real demand varies, so treat the date as an estimate.")
 
 
 # ─────────────────────────────────────────────
